@@ -13,6 +13,20 @@ const FROM_HISTORY = new Set([
 ]);
 
 /**
+ * Moves whose power doubles on what happens earlier in the turn, which a prediction made before it can't know (once
+ * logged, powerFromHistory says): the board works out both, its own power and doubled, and shows a toggle. Round only
+ * where its partner on the field has Round too.
+ */
+export const DOUBLED_IF: Record<string, string> = {
+  round: 'If its partner uses Round first this turn, it moves straight after, at double power',
+  avalanche: 'Double power if its target hits it first this turn',
+  revenge: 'Double power if its target hits it first this turn',
+  assurance: "Double power if its target was hurt earlier this turn (its partner's hit, recoil, Life Orb…)",
+  lashout: 'Double power if one of its stats fell this turn (an Intimidate on the way in, a drop)',
+  ficklebeam: 'Double power when it goes all out (3 times in 10)',
+};
+
+/**
  * The hits each target took: Dragon Darts that struck two takes one dart each (two at one, its partner out of reach).
  * Undefined: the move's own number (the calc's), none said.
  */

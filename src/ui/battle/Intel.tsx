@@ -3,14 +3,12 @@ import {STAT_LABELS, move as dexMove, usesStatPoints, type Gen} from '../../data
 import type {FormatData} from '../../data/format';
 import type {StatBelief} from '../../engine/posterior';
 import {OTHER_ITEM} from '../../engine/prior';
-import {maxHPOf} from '../../engine/state';
 import type {MegaCount} from '../../engine/predict';
 import type {InferResult, MonSummary} from '../../engine/worker';
 import type {Battle} from '../../engine/types';
 import {DistBars, DistRow, ItemIcon, Sprite, TypeTab, pct} from '../common';
-import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
 import {oppSpecies, spokenName} from './names';
-import {MatchupCards, SpeedVerdicts, type Card} from './visuals';
+import {SpeedVerdicts} from './visuals';
 
 /** 95% interval of a stat, drawn inside the prior's interval: it narrows as evidence comes in. */
 function StatRow({s, unit}: {s: StatBelief; unit: string}) {
@@ -121,28 +119,6 @@ export function Intel({fmt, gen, battle, result, slot, onMegaPlan}: {
   const notes = result.notes.filter(n => n.slot === slot || n.slot === -1);
   const conflicts = notes.filter(n => n.kind === 'conflict');
   const unit = usesStatPoints(gen) ? 'SP' : 'EVs';
-  const stateCtx = {fmt, gen, battle, oppAbility: () => undefined, oppItem: () => undefined};
-  const moveP = (name: string) => m.moves.find(x => x.name === name)?.p ?? 0;
-  // One card per Pokémon of yours in the matchups: what it takes, what it deals.
-  const cards: Card[] = mu
-    ? [...new Set([...mu.theirs, ...mu.mine].map(x => x.slot))].map(s => {
-      const set = battle.myTeam[s];
-      const c = live.mons[`me${s}`];
-      const max = maxHPOf(stateCtx, live, {side: 'me', slot: s});
-      const hp = c?.hp ?? max;
-      const counted = mu.myMegas.includes(s);
-      return {
-        slot: s,
-        name: set.nickname || (c?.mega ? set.species : preMegaSpecies(gen, set.species)),
-        species: c?.mega || counted ? megaFormeOf(gen, set) ?? set.species : preMegaSpecies(gen, set.species),
-        mega: counted ? 'counted' : mu.myCan.includes(s) ? 'can' : undefined,
-        hp: (100 * hp) / max,
-        hpText: `${hp}/${max}`,
-        takes: mu.theirs.filter(x => x.slot === s).map(x => x.r),
-        deals: mu.mine.filter(x => x.slot === s).map(x => x.r),
-      };
-    })
-    : [];
   const topItem = m.items.find(e => e.p > 0 && e.name !== OTHER_ITEM);
   const moveType = (name: string) => dexMove(gen, name)?.type ?? 'Normal';
   // Stats are for the forme it battles in: say so while a likely Mega hasn't evolved yet.
@@ -160,23 +136,14 @@ export function Intel({fmt, gen, battle, result, slot, onMegaPlan}: {
       </div>
       {conflicts.map((n, i) => <div key={i} className="note alert">⚠ {n.note}</div>)}
 
-      {mu && cards.length > 0 && (
-        <div className="section col">
-          <h3>Damage</h3>
-          {mu.mega && (
-            <MegaNote m={mu.mega} onSwitch={onMegaPlan && (() => onMegaPlan({...battle.megaPlan, opp: {...battle.megaPlan?.opp, [slot]: !mu.mega!.counted}}))} />
-          )}
-          <MatchupCards gen={gen} cards={cards} oppName={spokenName(species)} oppHp={live.mons[`opp${slot}`]?.hp ?? 100} moveP={moveP}
-            speed={mu.speed} trickRoom={live.field.trickRoom}
-            onMega={onMegaPlan && ((s, on) => onMegaPlan({...battle.megaPlan, me: on ? s : null}))} />
-          <div className="note">% of max HP (95% range over rolls and its possible sets). Bar: solid = HP surely left, striped = depends on the roll. Faded: needs four hits or more.</div>
-        </div>
+      {mu?.mega && (
+        <MegaNote m={mu.mega} onSwitch={onMegaPlan && (() => onMegaPlan({...battle.megaPlan, opp: {...battle.megaPlan?.opp, [slot]: !mu.mega!.counted}}))} />
       )}
 
       {mu && (
         <div className="section col">
           <h3>Speed</h3>
-          <SpeedVerdicts battle={battle} oppName={spokenName(species)} speed={mu.speed} profile={mu.profile} trickRoom={live.field.trickRoom} skip={cards.map(c => c.slot)} />
+          <SpeedVerdicts battle={battle} oppName={spokenName(species)} speed={mu.speed} profile={mu.profile} trickRoom={live.field.trickRoom} />
         </div>
       )}
 

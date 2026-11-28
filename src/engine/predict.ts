@@ -1,13 +1,19 @@
 /** Posterior-predictive matchups: "how likely am I to outspeed / KO this thing?" */
 import {isDamagingMove, toID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
-import {finalSpeed, heldItem, makeField, makeMove, makePokemon, runCalc} from './calc';
-import {defaultCondition, hpCandidates, hypView, megaFormeOf, mySpec, oppOrderKey, takenTimes, type Ctx} from './likelihood';
+import {finalSpeed, heldItem, makeField, makeMove, makePokemon, runCalc, type MonSpec} from './calc';
+import {assuming} from './ctx';
+import {
+  defaultCondition, hpCandidates, hypView, itemClasses, megaFormeOf, mySpec, oppOrderKey, relevantStats, takenTimes, usesAllStats,
+  type Ctx, type HypView,
+} from './likelihood';
 import {DAMAGE_NOT_FROM_STATS} from './moves';
 import {powerFromHistory} from './power';
-import {WEATHER_ABILITY} from './state';
+import {NO_ITEM, type FormeSpace} from './prior';
+import {applySwitch, WEATHER_ABILITY, type StateCtx} from './state';
 import type {MonBelief} from './posterior';
-import {sameMon, type Battle, type MonRef, type Snapshot} from './types';
+import {sameMon, type Battle, type MonCondition, type MonRef, type SideID, type Snapshot} from './types';
+import type {BoostID} from '../data/dex';
 
 /** An opponent that can still Mega Evolve, and whether predictions count it as doing so this turn. */
 export interface MegaCount {
@@ -55,9 +61,10 @@ export function passedUpMega(battle: Battle, ref: MonRef): number | undefined {
  * turn's hits and turn order come from (a weather-setting Mega brings its weather). Not once it
  * has let a turn go by without it (the stone may be kept for another, or it has none), nor once
  * its side has used its one Mega. Of yours on the field only one can: the first that hasn't let a
- * turn go by. `battle.megaPlan` says otherwise where you did.
+ * turn go by. `battle.megaPlan` says otherwise where you did. `count` false: this opponent is
+ * taken as it is (one coming in can't Mega Evolve on its way in).
  */
-export function predictionSnapshot(gen: Gen, battle: Battle, snap: Snapshot, belief: MonBelief): PredictionField {
+export function predictionSnapshot(gen: Gen, battle: Battle, snap: Snapshot, belief: MonBelief, count = true): PredictionField {
   const out = structuredClone(snap);
   const plan = battle.megaPlan ?? {};
   const usedBy = (side: 'me' | 'opp') => Object.entries(snap.mons).some(([k, c]) => k.startsWith(side) && c.mega);
@@ -69,7 +76,7 @@ export function predictionSnapshot(gen: Gen, battle: Battle, snap: Snapshot, bel
   let mega: MegaCount | undefined;
   const cond = out.mons[`opp${belief.slot}`];
   const megas = belief.formes.filter(f => f.p > 0 && belief.megaAbilityOf[f.name]).sort((a, b) => b.p - a.p);
-  if (cond && !cond.mega && !usedBy('opp') && megas.length) {
+  if (count && cond && !cond.mega && !usedBy('opp') && megas.length) {
     const passed = passedUpMega(battle, {side: 'opp', slot: belief.slot});
     const chosen = plan.opp?.[belief.slot];
     const counted = chosen ?? passed === undefined;
@@ -183,6 +190,10 @@ export interface DamageMatchup {
   /** Shown for the move's name, where it's the move in some case (Round ×2), and why. */
   label?: string;
   note?: string;
+  /** One coming in: the defender's HP when it's hit (% of its max: after entry hazards), likeliest case. */
+  hp?: number;
+  /** One coming in: the stages its arrival put on the attacker's attacking stat (Intimidate: -1), likeliest case. */
+  shift?: number;
 }
 
 /** The likeliest (type, multiplier) of a move over the hypotheses, weighted by posterior. */
@@ -207,37 +218,182 @@ function summarize(move: string, points: [pct: number, w: number][], ko: number,
   return {move, ...modal(kinds), lo: q(0.025), mid: q(0.5), hi: q(0.975), ko: ko / (total || 1)};
 }
 
-/** My move into this opponent, integrating over what it might be. */
-/** `power`, `hits`: as in a case the battle so far doesn't show (Round after its partner's, Dragon Darts split: worker.ts). */
-export function myMoveInto(
-  fmt: FormatData, gen: Gen, battle: Battle, belief: MonBelief, mySlot: number, move: string, snap: Snapshot, power?: number,
-  hits?: number,
-): DamageMatchup | null {
-  if (!isDamagingMove(gen, move) || DAMAGE_NOT_FROM_STATS.has(toID(move))) return null;
-  const set = battle.myTeam[mySlot];
-  const myCond = snap.mons[`me${mySlot}`] ?? defaultCondition(1);
-  const oppCond = snap.mons[`opp${belief.slot}`] ?? defaultCondition(100);
-  // Attacking, an Aegislash is in its Blade forme (Stance Change).
-  const attacker = makePokemon(gen, mySpec(gen, fmt, set, myCond), {...myCond, blade: true});
-  const field = makeField(fmt.gameType, snap.field, 'me', {charge: myCond.charged});
-  const bp = power ?? powerFromHistory(gen, battle, {side: 'me', slot: mySlot}, move, undefined, {side: 'opp', slot: belief.slot});
-  const mv = makeMove(gen, move, {targets: fmt.gameType === 'doubles' ? 2 : 1, bp, hits});
+/**
+ * The turn a hypothesis of the opponent makes, from the ability and item it gives it: one of theirs coming in (its
+ * entry ability), or one of theirs taking what one of mine brings in (Defiant, Clear Amulet…). See switchInTurn.
+ */
+export type TurnOf = (ability: string, item: string) => Snapshot;
+
+/** A case the battle so far doesn't show (worker.ts): Round after its partner's, Dragon Darts split, a switch-in. */
+export interface MoveOpts {
+  power?: number;
+  hits?: number;
+  /** One coming in: the turn for each hypothesis. The battle's own (the `snap` given) if unset. */
+  turn?: TurnOf;
+}
+
+/**
+ * This turn with `slot` of `side` coming in for one on the field (an empty place first), for each ability and item
+ * the opponent in `assumed` may have: entry hazards on its way in, then its entry ability (weather, terrain,
+ * Intimidate and how each takes it), as the live state does a switch. It can't Mega Evolve on its way in. Cases that
+ * come out the same are one turn, so the calcs aren't run twice.
+ */
+export function switchInTurn(ctx: StateCtx, snap: Snapshot, side: SideID, slot: number, assumed: number): TurnOf {
+  const positions = snap.active[side];
+  const position = Math.max(0, positions.findIndex(s => s === null || (snap.mons[`${side}${s}`]?.hp ?? 1) <= 0));
+  const base = structuredClone(snap);
+  const key = `${side}${slot}`;
+  base.mons[key] = {...(base.mons[key] ?? defaultCondition(100)), mega: ctx.battle.live.mons[key]?.mega ?? false};
+  const memo = new Map<string, Snapshot>();
+  const alike = new Map<string, Snapshot>();
+  return (ability, item) => {
+    const k = `${ability}|${item}`;
+    let s = memo.get(k);
+    if (!s) {
+      const made = applySwitch(assuming(ctx, assumed, ability, item), base, side, position, slot);
+      const print = JSON.stringify(made);
+      s = alike.get(print) ?? made;
+      alike.set(print, s);
+      memo.set(k, s);
+    }
+    return s;
+  };
+}
+
+/**
+ * Hypotheses that look the same to a calc, pooled with their summed posterior: the same forme, the stats that can
+ * change it (relevantStats), item and ability. One view stands for each. Kept per belief and condition, per kind of
+ * calc, as the worker asks for many moves at once.
+ */
+interface Pool {
+  views: HypView[];
+  /** Its forme's index, for item classes. */
+  formes: number[];
+  /** forme|pre-Mega|the stats that matter. */
+  keys: string[];
+  w: number[];
+  total: number;
+}
+
+const pools = new WeakMap<MonBelief, WeakMap<MonCondition, Map<string, Pool>>>();
+
+function pooled(fmt: FormatData, gen: Gen, belief: MonBelief, cond: MonCondition, move: string, role: 'attacker' | 'defender'): Pool {
+  const rel = relevantStats(gen, move, role, '');
+  const sig = `${role}|${rel.join(',')}`;
+  let byCond = pools.get(belief);
+  if (!byCond) pools.set(belief, (byCond = new WeakMap()));
+  let bySig = byCond.get(cond);
+  if (!bySig) byCond.set(cond, (bySig = new Map()));
+  const found = bySig.get(sig);
+  if (found) return found;
+  const all = [0, 1, 2, 3, 4, 5];
   const {space, post} = belief;
-  const memo = new Map<string, {rolls: [number, number][]; ko: number; kind: string}>();
+  const index = new Map<string, number>();
+  const p: Pool = {views: [], formes: [], keys: [], w: [], total: 0};
+  for (let h = 0; h < space.n; h++) {
+    if (post[h] < PRUNE) continue;
+    const v = hypView(fmt, space, h, cond);
+    const key = `${space.f[h]}|${v.pre}|${(usesAllStats(v.ability) ? all : rel).map(i => v.stats[i]).join('/')}`;
+    const full = `${key}|${v.item}|${v.ability}`;
+    let i = index.get(full);
+    if (i === undefined) {
+      index.set(full, (i = p.views.length));
+      p.views.push(v);
+      p.formes.push(space.f[h]);
+      p.keys.push(key);
+      p.w.push(0);
+    }
+    p.w[i] += post[h];
+    p.total += post[h];
+  }
+  bySig.set(sig, p);
+  return p;
+}
+
+/** Its forme with its likeliest spread and first ability, holding `item`: what item classes are told apart on. */
+function reprSpec(fmt: FormatData, forme: FormeSpace, cond: MonCondition, item: string): MonSpec {
+  const pre = !!forme.preMega && !cond.mega;
+  const spread = forme.spreads[0];
+  return {
+    species: pre ? forme.preMega! : forme.species, level: fmt.level, nature: spread.nature, evs: spread.evs, item,
+    ability: pre ? forme.abilities[0] : forme.megaAbility ?? forme.abilities[0],
+  };
+}
+
+/** The attacker's stat a move hits with, for the stages a switch-in puts on it (none where it's not the attacker's own). */
+function attackStat(gen: Gen, move: string): BoostID | undefined {
+  const m = gen.moves.get(toID(move));
+  if (!m || toID(move) === 'foulplay') return undefined;
+  if (toID(move) === 'bodypress') return 'def';
+  return m.category === 'Physical' ? 'atk' : m.category === 'Special' ? 'spa' : undefined;
+}
+
+type Calc = {rolls: [number, number][]; ko: number; kind: string};
+
+/** Each calc's posterior mass into one summary (rolls, KO chance, type and multiplier). */
+function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatchup {
   const kinds = new Map<string, number>();
   const points: [number, number][] = [];
   let ko = 0;
-  let total = 0;
-  for (let h = 0; h < space.n; h++) {
-    if (post[h] < PRUNE) continue;
-    const v = hypView(fmt, space, h, oppCond);
-    const key = `${space.f[h]}|${v.pre}|${v.stats.join('/')}|${v.item}|${v.ability}`;
+  for (const [m, w] of mass) {
+    kinds.set(m.kind, (kinds.get(m.kind) ?? 0) + w);
+    for (const [pct, p] of m.rolls) points.push([pct, p * w]);
+    ko += m.ko * w;
+  }
+  return summarize(move, points, ko, total, kinds);
+}
+
+/** Of the turns hypotheses made, the one most of the posterior is on. */
+function likeliest<T extends {w: number}>(turns: Map<Snapshot, T>): T {
+  return [...turns.values()].reduce((a, b) => (b.w > a.w ? b : a));
+}
+
+/** My move into this opponent, integrating over what it might be. */
+export function myMoveInto(
+  fmt: FormatData, gen: Gen, battle: Battle, belief: MonBelief, mySlot: number, move: string, snap: Snapshot, opts: MoveOpts = {},
+): DamageMatchup | null {
+  if (!isDamagingMove(gen, move) || DAMAGE_NOT_FROM_STATS.has(toID(move))) return null;
+  const set = battle.myTeam[mySlot];
+  const oppCond = snap.mons[`opp${belief.slot}`] ?? defaultCondition(100);
+  // The attacker and field on each turn the hypotheses make (the battle's own, unless one is coming in), built once.
+  type Turn = {id: number; w: number; me: MonCondition; opp: MonCondition; attacker: ReturnType<typeof makePokemon>; field: ReturnType<typeof makeField>};
+  const turns = new Map<Snapshot, Turn>();
+  const turnOf = (s: Snapshot): Turn => {
+    let t = turns.get(s);
+    if (!t) {
+      const me = s.mons[`me${mySlot}`] ?? defaultCondition(1);
+      t = {
+        id: turns.size, w: 0, me, opp: s.mons[`opp${belief.slot}`] ?? defaultCondition(100),
+        // Attacking, an Aegislash is in its Blade forme (Stance Change).
+        attacker: makePokemon(gen, mySpec(gen, fmt, set, me), {...me, blade: true}),
+        field: makeField(fmt.gameType, s.field, 'me', {charge: me.charged}),
+      };
+      turns.set(s, t);
+    }
+    return t;
+  };
+  const now = turnOf(snap);
+  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'me', slot: mySlot}, move, undefined, {side: 'opp', slot: belief.slot});
+  const mv = makeMove(gen, move, {targets: fmt.gameType === 'doubles' ? 2 : 1, bp, hits: opts.hits});
+  // Items that change nothing here count as one (as in the likelihoods); Focus Sash only shows in whether it's a KO.
+  const classes = itemClasses(belief.space, (fi, item) => runCalc(gen, now.attacker,
+    makePokemon(gen, reprSpec(fmt, belief.space.formes[fi], oppCond, item), oppCond), mv, now.field), item => item === 'Focus Sash');
+  const pool = pooled(fmt, gen, belief, oppCond, move, 'defender');
+  const memo = new Map<string, Calc>();
+  const mass = new Map<Calc, number>();
+  for (let i = 0; i < pool.views.length; i++) {
+    const v = pool.views[i];
+    const t = opts.turn ? turnOf(opts.turn(v.ability, v.has ? v.item : '')) : now;
+    t.w += pool.w[i];
+    const cls = classes.get(`${pool.formes[i]}|${v.item}`) ?? v.item;
+    const key = `${t.id}|${pool.keys[i]}|${cls}|${v.ability}`;
     let m = memo.get(key);
     if (!m) {
+      const c = t.opp;
       // Every true HP that reads as the % on screen is equally possible.
-      const candidates = hpCandidates(oppCond.hp, v.stats[0], battle.settings, oppCond.hpEstimated || oppCond.hpUnknown);
-      const d = makePokemon(gen, v.spec, oppCond, 0, candidates[Math.floor(candidates.length / 2)]);
-      const res = runCalc(gen, attacker, d, mv, field, takenTimes(oppCond));
+      const candidates = hpCandidates(c.hp, v.stats[0], battle.settings, c.hpEstimated || c.hpUnknown);
+      const d = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, c, 0, candidates[Math.floor(candidates.length / 2)]);
+      const res = runCalc(gen, t.attacker, d, mv, t.field, takenTimes(c));
       const sash = v.has && v.item === 'Focus Sash';
       let k = 0;
       const rolls: [number, number][] = [];
@@ -251,63 +407,83 @@ export function myMoveInto(
       m = {rolls, ko: k, kind: `${res.moveType}|${eff}`};
       memo.set(key, m);
     }
-    kinds.set(m.kind, (kinds.get(m.kind) ?? 0) + post[h]);
-    for (const [pct, p] of m.rolls) points.push([pct, p * post[h]]);
-    ko += m.ko * post[h];
-    total += post[h];
+    mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);
   }
-  return summarize(move, points, ko, total, kinds);
+  const out = tally(move, mass, pool.total);
+  if (!opts.turn) return out;
+  const best = likeliest(turns);
+  const stat = attackStat(gen, move);
+  const shift = stat ? (best.me.boosts[stat] ?? 0) - (now.me.boosts[stat] ?? 0) : 0;
+  return {...out, hp: best.opp.hp, shift: shift || undefined};
 }
 
 /** An opponent's (possible) move into my Pokémon. */
-/** `power`, `hits`: as in a case the battle so far doesn't show (Round after its partner's, Dragon Darts split: worker.ts). */
 export function oppMoveInto(
-  fmt: FormatData, gen: Gen, battle: Battle, belief: MonBelief, mySlot: number, move: string, snap: Snapshot, power?: number,
-  hits?: number,
+  fmt: FormatData, gen: Gen, battle: Battle, belief: MonBelief, mySlot: number, move: string, snap: Snapshot, opts: MoveOpts = {},
 ): DamageMatchup | null {
   if (!isDamagingMove(gen, move) || DAMAGE_NOT_FROM_STATS.has(toID(move))) return null;
   const set = battle.myTeam[mySlot];
-  const myCond = snap.mons[`me${mySlot}`] ?? defaultCondition(1);
   const oppCond = snap.mons[`opp${belief.slot}`] ?? defaultCondition(100);
-  const spec = mySpec(gen, fmt, set, myCond);
-  const defender = makePokemon(gen, spec, myCond, 0, myCond.hp || undefined);
-  const myMax = defender.maxHP();
-  const cur = myCond.hp || myMax;
-  const sash = heldItem(myCond, set.item) === 'Focus Sash' && cur === myMax;
+  // My Pokémon and the field on each turn the hypotheses make (the battle's own, unless one is coming in), built once.
+  type Turn = {
+    id: number; w: number; me: MonCondition; opp: MonCondition; defender: ReturnType<typeof makePokemon>; max: number; cur: number;
+    sash: boolean; field: ReturnType<typeof makeField>;
+  };
+  const turns = new Map<Snapshot, Turn>();
+  const turnOf = (s: Snapshot): Turn => {
+    let t = turns.get(s);
+    if (!t) {
+      const me = s.mons[`me${mySlot}`] ?? defaultCondition(1);
+      const opp = s.mons[`opp${belief.slot}`] ?? defaultCondition(100);
+      const defender = makePokemon(gen, mySpec(gen, fmt, set, me), me, 0, me.hp || undefined);
+      const max = defender.maxHP();
+      const cur = me.hp || max;
+      t = {
+        id: turns.size, w: 0, me, opp, defender, max, cur, sash: heldItem(me, set.item) === 'Focus Sash' && cur === max,
+        field: makeField(fmt.gameType, s.field, 'opp', {charge: opp.charged}),
+      };
+      turns.set(s, t);
+    }
+    return t;
+  };
+  const now = turnOf(snap);
+  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'opp', slot: belief.slot}, move, undefined, {side: 'me', slot: mySlot});
+  const mv = makeMove(gen, move, {targets: fmt.gameType === 'doubles' ? 2 : 1, bp, hits: opts.hits});
+  const classes = itemClasses(belief.space, (fi, item) => runCalc(gen,
+    makePokemon(gen, reprSpec(fmt, belief.space.formes[fi], oppCond, item), {...oppCond, blade: true}), now.defender, mv, now.field), () => false);
+  const pool = pooled(fmt, gen, belief, oppCond, move, 'attacker');
   let sashSaves = false;
-  const field = makeField(fmt.gameType, snap.field, 'opp', {charge: oppCond.charged});
-  const bp = power ?? powerFromHistory(gen, battle, {side: 'opp', slot: belief.slot}, move, undefined, {side: 'me', slot: mySlot});
-  const mv = makeMove(gen, move, {targets: fmt.gameType === 'doubles' ? 2 : 1, bp, hits});
-  const {space, post} = belief;
-  const memo = new Map<string, {rolls: [number, number][]; ko: number; kind: string}>();
-  const kinds = new Map<string, number>();
-  const points: [number, number][] = [];
-  let ko = 0;
-  let total = 0;
-  for (let h = 0; h < space.n; h++) {
-    if (post[h] < PRUNE) continue;
-    const v = hypView(fmt, space, h, oppCond);
-    const key = `${space.f[h]}|${v.pre}|${v.stats.join('/')}|${v.item}|${v.ability}`;
+  const memo = new Map<string, Calc>();
+  const mass = new Map<Calc, number>();
+  for (let i = 0; i < pool.views.length; i++) {
+    const v = pool.views[i];
+    const t = opts.turn ? turnOf(opts.turn(v.ability, v.has ? v.item : '')) : now;
+    t.w += pool.w[i];
+    const cls = classes.get(`${pool.formes[i]}|${v.item}`) ?? v.item;
+    const key = `${t.id}|${pool.keys[i]}|${cls}|${v.ability}`;
     let m = memo.get(key);
     if (!m) {
-      const a = makePokemon(gen, v.spec, {...oppCond, blade: true}, 0, Math.max(1, Math.round((v.stats[0] * oppCond.hp) / 100)));
-      const res = runCalc(gen, a, defender, mv, field, takenTimes(myCond));
+      const a = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, {...t.opp, blade: true}, 0,
+        Math.max(1, Math.round((v.stats[0] * t.opp.hp) / 100)));
+      const res = runCalc(gen, a, t.defender, mv, t.field, takenTimes(t.me));
       let k = 0;
       const rolls: [number, number][] = [];
       for (const [roll, p] of res.dist) {
-        rolls.push([(100 * roll) / myMax, p]);
-        if (roll >= cur && !sash) k += p;
-        if (roll >= cur && sash) sashSaves = true;
+        rolls.push([(100 * roll) / t.max, p]);
+        if (roll >= t.cur && !t.sash) k += p;
+        if (roll >= t.cur && t.sash) sashSaves = true;
       }
       // Immune (by type or ability) reads as ×0 whatever the chart says.
       const eff = [...res.dist.keys()].every(d => d <= 0) ? 0 : res.effectiveness;
       m = {rolls, ko: k, kind: `${res.moveType}|${eff}`};
       memo.set(key, m);
     }
-    kinds.set(m.kind, (kinds.get(m.kind) ?? 0) + post[h]);
-    for (const [pct, p] of m.rolls) points.push([pct, p * post[h]]);
-    ko += m.ko * post[h];
-    total += post[h];
+    mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);
   }
-  return {...summarize(move, points, ko, total, kinds), sash: sashSaves || undefined};
+  const out = {...tally(move, mass, pool.total), sash: sashSaves || undefined};
+  if (!opts.turn) return out;
+  const best = likeliest(turns);
+  const stat = attackStat(gen, move);
+  const shift = stat ? (best.opp.boosts[stat] ?? 0) - (now.opp.boosts[stat] ?? 0) : 0;
+  return {...out, hp: (100 * best.cur) / best.max, shift: shift || undefined};
 }

@@ -50,3 +50,22 @@ export function createBattle(fmt: FormatData, myTeam: PokemonSet[], oppPreview: 
 
 export const cloneSnapshot = (s: Snapshot): Snapshot => structuredClone(s);
 
+
+/**
+ * Yours brought to this battle, as far as it's known: the team preview's picks (all six if unset), and any that has been
+ * on the field whatever those said (a misread pick); once `bring` of them have been, just those.
+ */
+export function myPoolOf(battle: Battle, bring = 6): number[] {
+  const seen = new Set<number>();
+  for (const e of battle.events) if (e.kind === 'switch' && e.side === 'me' && e.slotIn !== null) seen.add(e.slotIn);
+  for (const s of battle.live.active.me) if (s !== null) seen.add(s);
+  if (seen.size >= bring) return [...seen].sort((a, b) => a - b);
+  return [...new Set([...(battle.brought ?? battle.myTeam.map((_, i) => i)), ...seen])].sort((a, b) => a - b);
+}
+
+/** Yours on the bench that could come in this turn (brought, not fainted), while any of yours are on the field. */
+export function myBenchOf(battle: Battle, bring = 6): number[] {
+  const live = battle.live;
+  if (!live.active.me.some(s => s !== null)) return [];
+  return myPoolOf(battle, bring).filter(s => !live.active.me.includes(s) && (live.mons[`me${s}`]?.hp ?? 1) > 0);
+}

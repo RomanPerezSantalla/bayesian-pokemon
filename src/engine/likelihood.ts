@@ -133,6 +133,9 @@ const curHPFromPct = (maxHP: number, pct: number) =>
 
 const QP = new Set(['Protosynthesis', 'Quark Drive']);
 
+/** Every stat can matter to a calc with this ability (its highest one is boosted). */
+export const usesAllStats = (ability: string) => QP.has(ability);
+
 /** Which of the hypothesis' stats can change the result of this calc. */
 export function relevantStats(gen: Gen, moveName: string, role: 'attacker' | 'defender', ability: string): number[] {
   if (QP.has(ability)) return [0, 1, 2, 3, 4, 5];
@@ -168,7 +171,7 @@ function auras(ctx: Ctx, snap: Snapshot) {
  * Items whose presence doesn't change this particular calc are collapsed into one
  * class so we only run the calc once for all of them.
  */
-function itemClasses(
+export function itemClasses(
   space: MonSpace,
   run: (forme: number, item: string) => DamageOutcome,
   sticky: (item: string) => boolean,

@@ -2,51 +2,17 @@
  * Every change to a battle goes through here: it records an event (with an exact
  * undo snapshot) and advances the live state with the bookkeeping in engine/state.
  */
-import {toID, type Gen} from '../../data/dex';
-import type {FormatData} from '../../data/format';
+import {toID} from '../../data/dex';
 import {uid} from '../../engine/battle';
 import {
   applyAction, applyCheck, applyEndTurn, applyEntryAbilities, applyMega, applySwitch, type StateCtx,
 } from '../../engine/state';
-import {OTHER_ITEM} from '../../engine/prior';
-import type {MonSummary} from '../../engine/worker';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type BattleEvent, type CheckEvent, type MonRef, type RevealEvent,
   type SideID, type Snapshot,
 } from '../../engine/types';
 
-/** Before any beliefs exist (battle start): the entry ability from the usage prior. */
-function priorAbility(fmt: FormatData, preview: string) {
-  // The base forme's entry carries the entry-ability split for Mega-capable species too.
-  const top = (fmt.species[preview] ?? fmt.species[fmt.preview[preview]?.[0] ?? ''])?.abilities[0];
-  return top ? {name: top[0], p: top[1]} : undefined;
-}
-
-export function stateCtx(fmt: FormatData, gen: Gen, battle: Battle, mons: (MonSummary | null)[] | undefined): StateCtx {
-  return {
-    fmt, gen, battle,
-    oppAbility: (slot, mega) => {
-      // Mega Evolved: the Mega's one ability, from the forme the game named (its stone), the beliefs in or not (a Mega
-      // Staraptor's Contrary, there for its Close Combat's stat line seconds later).
-      const shown = mega ? [...battle.events].reverse().find((e): e is RevealEvent => e.kind === 'reveal' && e.what === 'forme' && !e.negate && e.mon.side === 'opp' && e.mon.slot === slot) : undefined;
-      const own = shown ? Object.values(gen.species.get(toID(shown.value))?.abilities ?? {})[0] as string | undefined : undefined;
-      if (own) return {name: own, p: 1};
-      const m = mons?.[slot];
-      if (mega && m) {
-        // After Mega Evolving the ability is the Mega's own, known once the forme is.
-        const forme = m.formes.find(x => x.p > 0.5 && m.megaAbilityOf[x.name]);
-        if (forme) return {name: m.megaAbilityOf[forme.name], p: forme.p};
-      }
-      if (!m) return priorAbility(fmt, battle.oppPreview[slot]);
-      const a = m.abilities.find(x => x.p > 0);
-      return a ? {name: a.name, p: a.p} : undefined;
-    },
-    oppItem: slot => {
-      const i = mons?.[slot]?.items[0];
-      return i?.certain && i.name !== OTHER_ITEM ? i.name : undefined;
-    },
-  };
-}
+export {stateCtx} from '../../engine/ctx';
 
 function push(b: Battle, ev: BattleEvent, live: Snapshot, turn = b.turn): Battle {
   return {...b, events: [...b.events, {...ev, undo: {live: b.live, turn: b.turn}}], live, turn};

@@ -15,7 +15,8 @@ export function cameIn(battle: Battle): number[] {
   return out;
 }
 
-function useLeads(wanted: boolean): LeadTable | null {
+/** The leads table (doubles), once it's loaded. */
+export function useLeads(wanted: boolean): LeadTable | null {
   const [table, setTable] = useState<LeadTable | null>(null);
   useEffect(() => {
     if (!wanted) return;

@@ -1,9 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
 import {STAT_LABELS, type BoostID, type Gen} from '../../data/dex';
 import type {FormatData} from '../../data/format';
+import {myPoolOf} from '../../engine/battle';
 import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
 import {maxHPOf, type StateCtx} from '../../engine/state';
-import type {InferResult} from '../../engine/worker';
+import type {InferResult, SwitchIns} from '../../engine/worker';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type BattleEvent, type FieldCondition, type MonCondition, type MonRef, type SideID,
   type Weather,
@@ -21,8 +22,10 @@ import {
 import {pendingChecks} from './checks';
 import {nextToMove} from './order';
 import {SpeedOrder} from './visuals';
+import {theirBench, type Candidate} from './bench';
+import {Board, useBoardLayout} from './Board';
 import {headline, Intel} from './Intel';
-import {LeadsPanel} from './Leads';
+import {LeadsPanel, useLeads} from './Leads';
 import {monLabel, oppSpecies} from './names';
 import {ScreenFeed} from './ScreenFeed';
 
@@ -237,7 +240,7 @@ function Side({gen, battle, result, ctx, side, selected, onTap, onEmpty, onBench
   onBench(slot: number): void;
 }) {
   const active = battle.live.active[side];
-  const pool = side === 'me' ? (battle.brought ?? battle.myTeam.map((_, i) => i)) : battle.oppPreview.map((_, i) => i);
+  const pool = side === 'me' ? myPoolOf(battle, ctx.fmt.bring) : battle.oppPreview.map((_, i) => i);
   const bench = pool.filter(s => !active.includes(s));
   return (
     <div className="side">
@@ -433,12 +436,15 @@ export function BattleScreen({battleId}: {battleId: string}) {
   const activeOpp = battle?.live.active.opp.filter((s): s is number => s !== null) ?? [];
   const intelSlot = focusOpp && (focusOpp.benched || activeOpp.includes(focusOpp.slot)) ? focusOpp.slot : activeOpp[0] ?? focusOpp?.slot ?? 0;
   const pickOpp = (slot: number) => setFocusOpp({slot, benched: !activeOpp.includes(slot)});
-  const {result} = useInference(fmt, battle, [...activeOpp, intelSlot]);
+  // Theirs that may come in this turn: the board's switch-ins.
+  const table = useLeads(fmt?.gameType === 'doubles');
+  const candidates = battle && fmt ? theirBench(battle, fmt.bring, table) : [];
+  const {result, switchIns} = useInference(fmt, battle, [...activeOpp, intelSlot], candidates.map(c => c.slot));
 
   if (!battle) return <div className="panel empty">{listed ? 'Loading battle…' : 'Battle not found.'}</div>;
   if (error) return <div className="panel empty bad">Couldn't load data: {error}</div>;
   if (!fmt || !gen) return <div className="panel empty">Loading ladder data…</div>;
-  return <Loaded {...{fmt, gen, battle, result, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel}}
+  return <Loaded {...{fmt, gen, battle, result, switchIns, candidates, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel}}
     update={fn => updateBattle(battle.id, fn)}
     onDelete={() => {
       if (confirm('Delete this battle?')) {
@@ -448,8 +454,8 @@ export function BattleScreen({battleId}: {battleId: string}) {
     }} />;
 }
 
-function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, update, onDelete}: {
-  fmt: FormatData; gen: Gen; battle: Battle; result: InferResult | null;
+function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, update, onDelete}: {
+  fmt: FormatData; gen: Gen; battle: Battle; result: InferResult | null; switchIns: SwitchIns | null; candidates: Candidate[];
   actor: MonRef | null; setActor(r: MonRef | null): void;
   intelSlot: number; setFocusOpp(s: number): void;
   benchPick: {side: SideID; position?: number; slot?: number} | null; setBenchPick(p: {side: SideID; position?: number; slot?: number} | null): void;
@@ -457,6 +463,9 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
   update: Update; onDelete(): void;
 }) {
   const ctx = stateCtx(fmt, gen, battle, result?.mons);
+  // The matrix view: the order and the board side by side, the rest put away (the screen reader goes on all the same).
+  const [layout, setLayout] = useBoardLayout();
+  const matrix = layout === 'side';
   const run = (fn: (b: Battle, c: StateCtx) => Battle) => update(b => fn(b, stateCtx(fmt, gen, b, result?.mons)));
   const undoLast = () => {
     const last = battle.events[battle.events.length - 1];
@@ -505,6 +514,11 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
       }
       return;
     }
+    if (k === 'm') {
+      e.preventDefault();
+      setLayout(matrix ? 'stack' : 'side');
+      return;
+    }
     if (k === 'e') {
       e.preventDefault();
       run((b, c) => endTurn(c, b));
@@ -547,7 +561,7 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
   };
 
   return (
-    <div className="bt">
+    <div className={`bt${matrix ? ' matrix' : ''}`}>
       <div className="bt-main">
         <div className="bt-head">
           <span className="turn">T{battle.turn}</span>
@@ -562,15 +576,20 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
           onAskSwitch={(side, slot) => setBenchPick({side, slot})} onLogged={tick} />
 
         <ChecksPanel battle={battle} result={result} ctx={ctx} run={run} />
-        <LeadsPanel battle={battle} />
-
-        <Side gen={gen} battle={battle} result={result} ctx={ctx} side="opp" selected={actor}
-          onTap={tap} onEmpty={pos => setBenchPick({side: 'opp', position: pos})} onBench={slot => onBench('opp', slot)} />
-        <FieldStrip battle={battle} />
-        <Side gen={gen} battle={battle} result={result} ctx={ctx} side="me" selected={actor}
-          onTap={tap} onEmpty={pos => setBenchPick({side: 'me', position: pos})} onBench={slot => onBench('me', slot)} />
+        {!matrix && (
+          <>
+            <LeadsPanel battle={battle} />
+            <Side gen={gen} battle={battle} result={result} ctx={ctx} side="opp" selected={actor}
+              onTap={tap} onEmpty={pos => setBenchPick({side: 'opp', position: pos})} onBench={slot => onBench('opp', slot)} />
+            <FieldStrip battle={battle} />
+            <Side gen={gen} battle={battle} result={result} ctx={ctx} side="me" selected={actor}
+              onTap={tap} onEmpty={pos => setBenchPick({side: 'me', position: pos})} onBench={slot => onBench('me', slot)} />
+          </>
+        )}
         <SpeedOrder battle={battle} result={result} />
-        <div className="note kbd-hint">Keys: Q W their Pokémon · A S yours · E end turn · Ctrl+Z undo</div>
+        <Board gen={gen} fmt={fmt} battle={battle} result={result} switchIns={switchIns} candidates={candidates}
+          layout={layout} onLayout={setLayout} onMegaPlan={plan => update(b => ({...b, megaPlan: plan}))} />
+        <div className="note kbd-hint">Keys: Q W their Pokémon · A S yours · E end turn · Ctrl+Z undo · M side by side or back</div>
 
         {benchPick && !(benchPick.slot !== undefined && battle.live.active[benchPick.side].includes(benchPick.slot)) && (
           <div className="panel col">
@@ -589,7 +608,7 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
               <>
                 <div className="small">Who comes in?</div>
                 <div className="targets-pick">
-                  {(benchPick.side === 'me' ? (battle.brought ?? battle.myTeam.map((_, i) => i)) : battle.oppPreview.map((_, i) => i))
+                  {(benchPick.side === 'me' ? myPoolOf(battle, fmt.bring) : battle.oppPreview.map((_, i) => i))
                     .filter(s => !battle.live.active[benchPick.side].includes(s) && (battle.live.mons[`${benchPick.side}${s}`]?.hp ?? 1) > 0)
                     .map(s => (
                       <button key={s} className="btn" style={{minHeight: 48}} onClick={() => sendIn(benchPick.side, benchPick.position!, s)}>
@@ -635,18 +654,18 @@ function Loaded({fmt, gen, battle, result, actor, setActor, intelSlot, setFocusO
           />
         )}
 
-        <div className="tabs">
+        {!matrix && <div className="tabs">
           <button className={`mobile-only${panel === 'intel' ? ' on' : ''}`} onClick={() => setPanel('intel')}>Intel</button>
           <button className={panel === 'log' || panel === 'intel' ? 'desktop-on' + (panel === 'log' ? ' on' : '') : ''} onClick={() => setPanel('log')}>Log ({battle.events.length})</button>
           <button className={panel === 'settings' ? 'on' : ''} onClick={() => setPanel('settings')}>Settings</button>
-        </div>
-        {(panel === 'log' || panel === 'intel') && (
+        </div>}
+        {!matrix && (panel === 'log' || panel === 'intel') && (
           <div className={panel === 'intel' ? 'desktop-only' : ''}><Log battle={battle} result={result} run={run} update={update} /></div>
         )}
-        {panel === 'settings' && <Settings battle={battle} update={update} onDelete={onDelete} />}
-        {panel === 'intel' && <div className="mobile-only">{intel}</div>}
+        {!matrix && panel === 'settings' && <Settings battle={battle} update={update} onDelete={onDelete} />}
+        {!matrix && panel === 'intel' && <div className="mobile-only">{intel}</div>}
       </div>
-      <div className="bt-side desktop-only">{intel}</div>
+      {!matrix && <div className="bt-side desktop-only">{intel}</div>}
     </div>
   );
 }

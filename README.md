@@ -141,23 +141,45 @@ lead pair was in its top five 53% of the time (33% at random) and its first pick
 its likeliest back two were right 30% of the time (17%).
 
 **At a glance:** the move order of everyone on the field (by Speed, flipped under Trick Room, with odds
-where it's close). Per opponent, damage comes first as one card per Pokémon of yours on the field: what
-it *takes* from the opponent's likeliest moves and what it *deals* back, each a 95% range of max HP
-(over damage rolls and its possible sets) with an HP bar (solid = surely left, striped = depends on the
-roll and their set). Each move carries its type symbol, as the Switch games draw it, with the type
-multiplier beside it as the hit lands (Aerilate's Hyper Voice shows as Flying; Mega Lopunny's Scrappy
-Close Combat on a Ghost as ×2, not the chart's ×0; Ring Target, Gravity, Freeze-Dry likewise). The badge
-gives the KO chance from its HP now, or else how many hits it takes (2HKO, 2–3HKO…); rows needing four
-hits or more fade, and a card's edge turns orange/red when a likely move could KO it. Every attack it
-plausibly has is listed (3%+), since on turn one nothing is known. Round has a second row, *Round ×2*, where
-its partner on the field has Round too: used straight after its partner's, it moves then at double power (its
-note says so). Dragon Darts at a side with two out is one dart at each; its *Dragon Darts ×2* row is both darts
-at one, when the other is protected, immune or gone. The card header names who moves first. A Pokémon that can still Mega Evolve is counted as its Mega for damage and Speed (it evolves
-before anyone moves), weather included for Drought and co., until it moves without doing so: then it's
-counted as it is (the stone may be kept for another, or for later), and the note says so. Only one of
-yours on the field is counted, the first that hasn't let a turn go by, since a side has one Mega. The
-note's switch, and the *as Mega* / *not Mega* tag on your cards, count it the other way. Then Speed for
-your other Pokémon, and item (with icons), ability and moves.
+where it's close), then the board: every hit this turn, by icon, in two grids. *You hit*: your moves (rows) into
+each of theirs (columns), the ones on the field and then those that may come in, with how likely each is to be
+in the back (seen already, or the ladder's habits from the leads table; evenly in singles). *They hit*: their
+likeliest moves (with how likely they have each) into each of yours, on the field and on your bench. Each
+square is the verdict from its target's HP then: a sure KO, a KO chance (its bar fills by the chance), or how many
+such hits it takes (2HKO, 2–3HKO…; four or more fade), with the 95% damage range under it (over rolls and the
+possible sets); green squares are yours to land, red ones theirs. Tap one for its HP bar (solid = surely left,
+striped = depends on the roll and their set) and notes. A line sets each Pokémon's moves off from the next's.
+
+*Side by side* (or M) is the matrix view, for the middle of a turn: the move order with both grids beside each other
+(one above the other where the window's too narrow), the field's tiles, log and side panel put away, each square's
+damage range first and its verdict under it; *Regular view* (or M again) brings the rest back. The screen reader
+goes on logging either way, and the choice is kept in this browser.
+
+A Pokémon coming in is hit as it would be then, the way the live state does a switch: entry hazards first, then
+its entry ability for each it may have (Intimidate, and how the other side takes it: Defiant, Competitive,
+Contrary, Clear Body, Clear Amulet…; Drought and co.; terrain setters), and it can't Mega Evolve on its way in. A
+↓ or ↑ in a square is an Intimidate counted on the attacker's stat; the column names the entry ability (with how
+likely they have it). So Incineroar coming in for one of theirs shows your physical hits a stage down, and your
+Intimidate coming in shows theirs so, while a Kingambit's Defiant comes out a stage up. Yours on the bench are
+those brought (the standby screen's picks, and any that has been on the field whatever those said). The hits on
+their bench come a moment after the rest (one Pokémon at a time, stopped for a newer battle), so the field's are
+never held up; hypotheses that look the same to a calc (stats that matter to it, items that change nothing) are
+pooled, which made the damage calcs two to five times faster.
+
+Each move carries its type symbol, as the Switch games draw it (Aerilate's Hyper Voice lands as Flying; Mega
+Lopunny's Scrappy Close Combat on a Ghost as ×2, not the chart's ×0; Ring Target, Gravity, Freeze-Dry likewise).
+Every attack they plausibly have is worked out (3%+), since on turn one nothing is known; the board lists each
+one's four likeliest, plus any likely one that could KO, and the rest are a tap away. A move whose power the turn
+decides has a *×2* button on its row that counts it so: Round, where its partner on the field has Round too (used
+straight after its partner's, it moves then at double power); Avalanche once its target has hit it, Assurance once
+its target has been hurt this turn, Lash Out once a stat of its fell (an Intimidate coming in), Fickle Beam going
+all out. Each is worked out both ways, so the button changes nothing but which is shown. Dragon Darts at a side
+with two out is one dart at each; its *×2* is both darts at one, when the other is protected, immune or gone. A Pokémon that can still Mega Evolve is
+counted as its Mega for damage and Speed (it evolves before anyone moves), weather included for Drought and co.,
+until it moves without doing so: then it's counted as it is (the stone may be kept for another, or for later), and
+the note says so. Only one of yours on the field is counted, the first that hasn't let a turn go by, since a side
+has one Mega. The *Mega* / *no Mega* tag under its icon, and the note's switch, count it the other way. The panel
+for one of theirs then has Speed against each of yours, and item (with icons), ability and moves.
 
 The header has a light/dark toggle (it starts from the system setting and remembers your choice) and
 a Buy me a coffee link.
@@ -249,7 +271,14 @@ What it reads (`src/screen/`), a few times a second, off the main thread:
   (`src/data/icons.gen.json`, from `npm run data:icons`). Types, gender and colours add up to a fit, and the
   ladder's usage breaks near ties; all 24 slots of the recordings came out right, the shinies too. Yours are
   read by name (choosing) and by their numbers once picked (standing by), and the header says Doubles or
-  Singles. Should a species be read wrong, the battle's text (or an HP box's name) puts it right: one of theirs it
+  Singles. Standing by shows no names, so which of your team each number is comes from the names read while
+  choosing, else from that screen's own type symbols and gender marks, matched to your saved teams' six (the best
+  of every way of matching them; a team that fits none is taken for none). On 28 Nov the choosing screen was
+  missed and the numbers were taken in the saved team's order, naming Arcanine-Hisui for a Gliscor. Of the 21
+  standing-by screens recorded since October, the 20 with numbers read now give the right team and four (each
+  holding every one that came out), the same as by name; the other matches no team, so none is taken. Where two of the six look the same
+  (types and gender) and only one was picked, nothing's taken as brought, and one that comes out counts as brought
+  whatever was read. Should a species be read wrong, the battle's text (or an HP box's name) puts it right: one of theirs it
   names that isn't among the six takes the place of one not seen yet (one read as possibly it, else one of its
   types). Names are compared as the game writes them: "Floette" is Floette-Eternal, "Arcanine" Arcanine-Hisui (on
   5 Oct a Floette-Eternal read as Alcremie was never put right, and its HP went to the Gholdengo beside it). A

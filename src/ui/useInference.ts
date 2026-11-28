@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {FormatData} from '../data/format';
 import type {Battle} from '../engine/types';
-import type {InferResult, WorkerRequest} from '../engine/worker';
+import type {InferResult, SwitchIns, WorkerRequest} from '../engine/worker';
 
 let worker: Worker | null = null;
 let sentFormat: FormatData | null = null;
@@ -15,16 +15,23 @@ function getWorker() {
 /**
  * Latest beliefs for a battle. Requests go to the worker as the battle changes;
  * stale replies are dropped, and the last good result stays on screen meanwhile.
+ * `bench`: theirs to have switch-ins for, which come a moment after the result (the
+ * last ones stay meanwhile: their `reqId` says which battle they're for).
  */
-export function useInference(fmt: FormatData | null, battle: Battle | undefined, focus: number[]) {
+export function useInference(fmt: FormatData | null, battle: Battle | undefined, focus: number[], bench: number[] = []) {
   const [result, setResult] = useState<InferResult | null>(null);
+  const [switchIns, setSwitchIns] = useState<SwitchIns | null>(null);
   const [busy, setBusy] = useState(false);
   const latest = useRef(0);
 
   useEffect(() => {
     const w = getWorker();
-    const onMessage = (e: MessageEvent<InferResult>) => {
+    const onMessage = (e: MessageEvent<InferResult | SwitchIns>) => {
       if (e.data.reqId !== latest.current) return;
+      if (e.data.type === 'switchIns') {
+        setSwitchIns(e.data);
+        return;
+      }
       setBusy(false);
       if (e.data.error) console.error('inference failed:', e.data.error);
       else setResult(e.data);
@@ -33,7 +40,7 @@ export function useInference(fmt: FormatData | null, battle: Battle | undefined,
     return () => w.removeEventListener('message', onMessage);
   }, []);
 
-  const focusKey = focus.join(',');
+  const key = `${focus.join(',')}|${bench.join(',')}`;
   useEffect(() => {
     if (!fmt || !battle) return;
     const w = getWorker();
@@ -44,10 +51,10 @@ export function useInference(fmt: FormatData | null, battle: Battle | undefined,
     const reqId = nextId++;
     latest.current = reqId;
     setBusy(true);
-    w.postMessage({type: 'infer', reqId, battle, focus} satisfies WorkerRequest);
-    // Everything that matters is in `battle` (events, live state for matchups) and the focus list.
+    w.postMessage({type: 'infer', reqId, battle, focus, bench} satisfies WorkerRequest);
+    // Everything that matters is in `battle` (events, live state for matchups) and the focus and bench lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fmt, battle, focusKey]);
+  }, [fmt, battle, key]);
 
-  return {result, busy};
+  return {result, switchIns, busy};
 }

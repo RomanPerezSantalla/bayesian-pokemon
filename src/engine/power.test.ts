@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {describe, expect, it} from 'vitest';
-import {getGen} from '../data/dex';
+import {getGen, toID} from '../data/dex';
 import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
@@ -114,9 +114,28 @@ describe('Round, the second of a pair (9 Nov)', () => {
     const b = battle();
     const belief = computeBeliefs(fmt, b).mons[0]!;
     const once = myMoveInto(fmt, gen, b, belief, 1, 'Round', b.live)!;
-    const twice = myMoveInto(fmt, gen, b, belief, 1, 'Round', b.live, 120)!;
+    const twice = myMoveInto(fmt, gen, b, belief, 1, 'Round', b.live, {power: 120})!;
     expect(twice.hi / once.hi).toBeGreaterThan(1.8);
     expect(twice.hi / once.hi).toBeLessThan(2.2);
+  });
+
+  it('every move whose power the turn decides: its own power before the turn, its doubled case twice that (28 Nov)', async () => {
+    const {computeBeliefs} = await import('./posterior');
+    const {myMoveInto} = await import('./predict');
+    const {DOUBLED_IF} = await import('./power');
+    const b = battle();
+    const belief = computeBeliefs(fmt, b).mons[0]!;
+    // Those Champions has (no Revenge).
+    const moves = Object.keys(DOUBLED_IF).map(id => gen.moves.get(toID(id))).filter(m => !!m);
+    expect(moves.map(m => m.name)).toEqual(['Round', 'Avalanche', 'Assurance', 'Lash Out', 'Fickle Beam']);
+    for (const move of moves) {
+      // Before the turn, nothing has happened in it yet: the move's own power.
+      expect(powerFromHistory(gen, b, me(1), move.name, undefined, opp(0)) ?? move.basePower).toBe(move.basePower);
+      const once = myMoveInto(fmt, gen, b, belief, 1, move.name, b.live)!;
+      const twice = myMoveInto(fmt, gen, b, belief, 1, move.name, b.live, {power: move.basePower * 2})!;
+      expect(twice.hi / once.hi, move.name).toBeGreaterThan(1.8);
+      expect(twice.hi / once.hi, move.name).toBeLessThan(2.2);
+    }
   });
 
   it('Dragon Darts on the cards: one dart, about half of both', async () => {
@@ -125,7 +144,7 @@ describe('Round, the second of a pair (9 Nov)', () => {
     const b = battle();
     b.oppPreview = ['Dragapult', 'Basculegion', 'Annihilape', 'Abomasnow'];
     const belief = computeBeliefs(fmt, b).mons[0]!;
-    const one = oppMoveInto(fmt, gen, b, belief, 0, 'Dragon Darts', b.live, undefined, 1)!;
+    const one = oppMoveInto(fmt, gen, b, belief, 0, 'Dragon Darts', b.live, {hits: 1})!;
     const two = oppMoveInto(fmt, gen, b, belief, 0, 'Dragon Darts', b.live)!;
     expect(two.hi / one.hi).toBeGreaterThan(1.8);
     expect(two.hi / one.hi).toBeLessThan(2.2);
