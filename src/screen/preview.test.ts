@@ -1,9 +1,9 @@
 import {describe, expect, it} from 'vitest';
 import ICONS from '../data/icons.gen.json';
 import {
-  colourDistance, colourHistogram, cutOut, genderMark, iconMask, iconTable, IN_SLOT, isPanel, lookAt, packColours,
-  previewScreen, rankIcons, SLOT, SLOTS, symbolType, TYPE_NAMES, unpackColours, type IconEntry, type StoredIcon,
-  type TypeName,
+  colourDistance, colourHistogram, cutOut, genderMark, iconMask, iconTable, IN_SLOT, isOurPanel, isPanel, lookAt, lookAtOurs,
+  noOurSymbol, packColours, placeOurs, previewScreen, rankIcons, SLOT, SLOTS, symbolColour, symbolType, TYPE_NAMES, typeOff, unpackColours,
+  type IconEntry, type Shown, type StoredIcon, type TypeName,
 } from './preview';
 import type {Pixels} from './vision';
 
@@ -157,5 +157,74 @@ describe('team preview: their six matched to species', () => {
       expect(Math.hypot(...e.normal)).toBeCloseTo(1, 3);
       expect(Math.hypot(...e.shiny)).toBeCloseTo(1, 3);
     }
+  });
+});
+
+describe('team preview: our six standing by (28 Nov)', () => {
+  // As the game draws them: yellow-green once picked, violet if not; the ♂ mark's blue.
+  const PICKED: RGB = [180, 197, 70];
+  const UNPICKED: RGB = [58, 50, 150];
+  const MALE: RGB = [0, 72, 216];
+  const FEMALE: RGB = [225, 25, 45];
+
+  /** One of our slots standing by: its panel, its symbols (one type on the right), a gender mark. */
+  function ourSlot(types: RGB[], gender: RGB | null, picked: boolean): Pixels {
+    const panel = picked ? PICKED : UNPICKED;
+    const px = picture(SLOT.w, SLOT.h, panel);
+    const paint = (src: Pixels, at: {x: number; y: number}) => {
+      for (let y = 0; y < src.height; y++) px.data.set(src.data.subarray(y * src.width * 4, (y + 1) * src.width * 4), ((at.y + y) * SLOT.w + at.x) * 4);
+    };
+    types.forEach((c, k) => paint(symbol(c), IN_SLOT.types[types.length === 1 ? 1 : k]));
+    if (gender) paint(picture(IN_SLOT.gender.w, IN_SLOT.gender.h, panel, [], [[13, 12, 11, gender]]), IN_SLOT.gender);
+    return px;
+  }
+
+  it("our panels, not a symbol's colours with its glyph, nor the ♂ mark's blue", () => {
+    for (const c of [PICKED, UNPICKED, [135, 192, 34] as RGB, [36, 36, 96] as RGB]) expect(isOurPanel(...c)).toBe(true);
+    for (const c of [MALE, TYPE_COLOUR.Water, TYPE_COLOUR.Bug, TYPE_COLOUR.Grass, [255, 255, 255] as RGB]) expect(isOurPanel(...c)).toBe(false);
+    // A Dragon symbol is near the violet, but has its white glyph.
+    expect(noOurSymbol(symbolColour(symbol(TYPE_COLOUR.Dragon)))).toBe(false);
+    expect(noOurSymbol(symbolColour(picture(46, 45, PICKED)))).toBe(true);
+    expect(noOurSymbol(symbolColour(picture(46, 45, UNPICKED)))).toBe(true);
+  });
+
+  it('its types and gender mark read, picked or not; one type shows on the right', () => {
+    const look = lookAtOurs(ourSlot([TYPE_COLOUR.Water], FEMALE, true), 1);
+    expect(noOurSymbol(look.types[0])).toBe(true);
+    expect(typeOff(look.types[1], 'Water')).toBeLessThan(10);
+    expect(look.gender).toBe('F');
+    expect(lookAtOurs(ourSlot([TYPE_COLOUR.Steel, TYPE_COLOUR.Ghost], null, false), 1).gender).toBe('N');
+    expect(lookAtOurs(ourSlot([TYPE_COLOUR.Dark, TYPE_COLOUR.Steel], MALE, false), 1).gender).toBe('M');
+  });
+
+  // A team of six as it's saved, and the order the game shows it in.
+  const team: Shown[] = [
+    {types: ['Fire', 'Rock'], gender: ''}, {types: ['Psychic', 'Normal'], gender: 'M'}, {types: ['Psychic', 'Fairy'], gender: ''},
+    {types: ['Water', 'Fairy'], gender: ''}, {types: ['Ground', 'Flying'], gender: ''}, {types: ['Water'], gender: ''},
+  ];
+  const look = (t: Shown, gender: RGB | null, picked: boolean) => lookAtOurs(ourSlot(t.types.map(n => TYPE_COLOUR[n]), gender, picked), 1);
+
+  it('which of the team each place is, whatever order the game has them in', () => {
+    const shown = [1, 4, 3, 2, 5, 0];
+    const looks = shown.map((i, k) => look(team[i], i === 0 ? FEMALE : MALE, k < 4));
+    const placed = placeOurs(looks, team)!;
+    expect(placed.order).toEqual(shown);
+    expect(placed.cost).toBeLessThan(0.5);
+    expect(placed.near).toEqual([shown]);
+  });
+
+  it("two it can't tell apart (the same types and gender) are both kept as possible", () => {
+    const twins: Shown[] = [...team.slice(0, 5), {types: ['Water', 'Fairy'], gender: ''}];
+    const looks = [0, 1, 2, 3, 4, 5].map(i => look(twins[i], MALE, i < 4));
+    const placed = placeOurs(looks, twins)!;
+    expect(placed.near).toHaveLength(2);
+    expect(placed.near.map(o => [o[3], o[5]].sort())).toEqual([[3, 5], [3, 5]]);
+  });
+
+  it("a team of other Pokémon fits badly; one with another count doesn't fit at all", () => {
+    const looks = [0, 1, 2, 3, 4, 5].map(i => look(team[i], MALE, i < 4));
+    const other: Shown[] = team.map(() => ({types: ['Grass', 'Poison'], gender: ''}));
+    expect(placeOurs(looks, other)!.cost).toBeGreaterThan(6);
+    expect(placeOurs(looks, team.slice(0, 5))).toBeNull();
   });
 });

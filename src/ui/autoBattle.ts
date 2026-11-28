@@ -1,15 +1,17 @@
 /**
  * Battles started from team preview as the screen reader sees it (src/screen/preview.ts): their six, the team of
- * yours whose names are on screen, then the four you picked. Nothing to tap: the battle opens while you choose, and
+ * yours whose names are on screen (standing by, whose types and gender marks are), then the four you picked. Nothing to tap: the battle opens while you choose, and
  * the game's first lines take it from there, leads included (yours too, so your entry abilities meet theirs).
  * Team preview missed (capturing started late, the page reloaded): the battle opens at the first "… sent out …!",
  * with theirs added as they're named (see narration/misread.ts).
  */
 import {allSpecies, getGen, species as dexSpecies, toID, writtenName, type Gen} from '../data/dex';
 import {loadFormat, loadFormatIndex, type FormatData, type FormatInfo} from '../data/format';
+import type {PokemonSet} from '../data/paste';
 import {createBattle} from '../engine/battle';
+import {preMegaSpecies} from '../engine/likelihood';
 import type {Battle} from '../engine/types';
-import type {IconGuess} from '../screen/preview';
+import {placeOurs, type IconGuess, type OurLook, type Shown, type TypeName} from '../screen/preview';
 import {onReadings, type Reading} from '../screen/reader';
 import {alike} from '../screen/vision';
 import {similarity, squash} from './battle/narration/text';
@@ -125,6 +127,45 @@ export function broughtFrom(picks: readonly (number | null)[], order: readonly n
   return picks.map((p, k) => ({p, i: order[k] ?? k})).filter(x => x.p !== null && x.i >= 0).map(x => x.i).sort((a, b) => a - b);
 }
 
+/** One of a team as team preview shows it: its types before Mega Evolving, its gender if the set or species fixes it. */
+export function shownAs(gen: Gen, set: PokemonSet): Shown {
+  const sp = dexSpecies(gen, preMegaSpecies(gen, set.species)) ?? dexSpecies(gen, set.species);
+  return {types: (sp?.types ?? []) as TypeName[], gender: set.gender ?? (sp?.gender as Shown['gender'] | undefined) ?? ''};
+}
+
+/** A team whose six fit the places standing by worse than this, a place on average, isn't the one shown. */
+const LOOKS_FIT = 0.6;
+
+/**
+ * Standing by, where no names are shown: the saved team the six are, by their type symbols and gender marks, and which
+ * of its Pokémon each place is (`near`: other ways of matching them the screen can't tell from it).
+ */
+export function teamFromLooks(teams: readonly SavedTeam[], looks: readonly OurLook[], gen: Gen): {team: SavedTeam; order: number[]; near: number[][]} | null {
+  let best: {team: SavedTeam; order: number[]; near: number[][]; cost: number} | null = null;
+  for (const team of teams) {
+    const placed = placeOurs(looks, team.sets.map(set => shownAs(gen, set)));
+    if (placed && placed.cost <= LOOKS_FIT * looks.length && (!best || placed.cost < best.cost)) best = {team, ...placed};
+  }
+  return best && {team: best.team, order: best.order, near: best.near};
+}
+
+/** Which of the team each place is, and how that's known (names read; types and gender marks, with matchings as good). */
+export interface Placed {
+  order: number[];
+  by: 'names' | 'looks';
+  near?: number[][];
+}
+
+/**
+ * The four brought, from their numbers standing by, where it's known which of the team each place is; not if the
+ * screen can't tell apart two of the team where one was picked and the other wasn't.
+ */
+export function broughtBy(picks: readonly (number | null)[], placed: Placed): number[] | undefined {
+  const brought = broughtFrom(picks, placed.order);
+  const same = (o: number[]) => broughtFrom(picks, o).join() === brought.join();
+  return (placed.near ?? []).every(same) ? brought : undefined;
+}
+
 /** The format the header names ("Double Battle", "Single Battle"), else the one last played. */
 export function formatFor(header: string, formats: readonly FormatInfo[], fallback: string): string {
   const type = /single/i.test(header) ? 'singles' : /double/i.test(header) ? 'doubles' : null;
@@ -141,8 +182,8 @@ function lastFormat(): string {
   }
 }
 
-/** The battle made from the team preview last seen: updated as more is read, until it's under way. */
-let made: {id: string; at: number; theirs: string[]; teamId: string; order: number[]} | null = null;
+/** The battle made from the team preview last seen (which of its team each place is, if known): updated as more is read, until it's under way. */
+let made: {id: string; at: number; theirs: string[]; teamId: string; placed?: Placed} | null = null;
 /** No battle under way on screen: none yet, or the last one has ended. */
 let over = true;
 /** When the battle's text was last read. */
@@ -209,7 +250,7 @@ async function lateStart(text: string, at: number) {
   const theirs = named.map(s => previewNameOf(fmt, gen, s));
   const team = st.teams.find(t => t.id === made?.teamId) ?? st.teams[0];
   const b = createBattle(fmt, team.sets, theirs, label(theirs));
-  made = {id: b.id, at, theirs, teamId: team.id, order: team.sets.map((_, i) => i)};
+  made = {id: b.id, at, theirs, teamId: team.id, placed: made?.teamId === team.id ? made.placed : undefined};
   over = false;
   st.addBattle(b);
   st.setView({page: 'battle', battleId: b.id});
@@ -240,31 +281,42 @@ async function take(r: Preview, at: number) {
   }
   const found = r.names ? teamFor(st.teams, r.names, gen) : null;
   const byId = (id?: string) => st.teams.find(t => t.id === id);
-  // The team the names on screen are; standing by (no names shown), the one already taken; else the last one.
-  const team = (open ? byId(made?.teamId) : found?.team) ?? byId(made?.teamId) ?? st.teams[0];
-  const order = found?.order ?? (made && team.id === made.teamId ? made.order : team.sets.map((_, i) => i));
-  const brought = r.picks ? broughtFrom(r.picks, order) : undefined;
+  // Standing by no names are shown: the six's type symbols and gender marks say which team (in the same team preview,
+  // the one already taken) and which of its Pokémon each place is.
+  const pool = open ? st.teams.filter(t => t.id === made?.teamId) : st.teams;
+  const looked = !found && r.ours ? teamFromLooks(pool, r.ours, gen) : null;
+  // The team the names or looks on screen are; else the one already taken; else the last one.
+  const team = (open ? byId(made?.teamId) : (found ?? looked)?.team) ?? byId(made?.teamId) ?? st.teams[0];
+  // Which of it each place is: by the names (now, or earlier in this team preview), else by the looks, else as last
+  // known for this team (its order in the game stays); not known otherwise, and then nothing's taken as brought: in
+  // the saved team's order, the numbers named the wrong four (28 Nov: Arcanine-Hisui for Gliscor).
+  const earlier = made && team.id === made.teamId ? made.placed : undefined;
+  const placed: Placed | undefined = found?.team.id === team.id ? {order: found.order, by: 'names'}
+    : earlier?.by === 'names' ? earlier
+    : looked?.team.id === team.id ? {order: looked.order, by: 'looks', near: looked.near}
+    : earlier;
+  const brought = r.picks && placed ? broughtBy(r.picks, placed) : undefined;
 
   if (open && made) {
     // The same team preview, read again or standing by: what's new goes in (their six only while nothing's logged).
     const id = made.id;
-    made = {...made, at, theirs: six, teamId: team.id, order};
+    made = {...made, at, theirs: six, teamId: team.id, placed};
     over = false;
     st.updateBattle(id, b => {
       const next: Battle = {...b, oppPreview: six, oppRead: read, label: label(six)};
       if (brought?.length) next.brought = brought;
       return next;
     });
-    testLog('screen-preview', {updated: id, screen: r.screen, theirs: six, team: team.name, brought});
+    testLog('screen-preview', {updated: id, screen: r.screen, theirs: six, team: team.name, brought, by: placed?.by});
     return;
   }
   const b: Battle = {...createBattle(fmt, team.sets, six, label(six)), oppRead: read};
   if (brought?.length) b.brought = brought;
-  made = {id: b.id, at, theirs: six, teamId: team.id, order};
+  made = {id: b.id, at, theirs: six, teamId: team.id, placed};
   over = false;
   st.addBattle(b);
   st.setView({page: 'battle', battleId: b.id});
-  testLog('screen-preview', {made: b.id, screen: r.screen, format: fmt.id, theirs: six, read, team: team.name, brought});
+  testLog('screen-preview', {made: b.id, screen: r.screen, format: fmt.id, theirs: six, read, team: team.name, brought, by: placed?.by});
 }
 
 const label = (six: string[]) => `vs ${six.slice(0, 3).join(', ')}`;

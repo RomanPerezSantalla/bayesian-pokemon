@@ -305,7 +305,7 @@ export interface SlotLook {
 
 /** One of their slots looked at (`slot`: its picture, `scale`: the game's picture's width over 1920). */
 export function lookAt(slot: Pixels, scale: number): SlotLook {
-  const sub = (r: Rect) => cutOut(slot, {x: Math.round(r.x * scale), y: Math.round(r.y * scale), w: Math.round(r.w * scale), h: Math.round(r.h * scale)});
+  const sub = (r: Rect) => inSlot(slot, scale, r);
   const icon = sub(IN_SLOT.icon);
   const mask = iconMask(icon);
   return {
@@ -315,6 +315,36 @@ export function lookAt(slot: Pixels, scale: number): SlotLook {
     size: mask.reduce((n, v) => n + v, 0),
   };
 }
+
+/** A box in a slot's picture, given at 1920×1080 (`scale`: the game's picture's width over 1920). */
+const inSlot = (slot: Pixels, scale: number, r: Rect) =>
+  cutOut(slot, {x: Math.round(r.x * scale), y: Math.round(r.y * scale), w: Math.round(r.w * scale), h: Math.round(r.h * scale)});
+
+/**
+ * What one of our slots shows standing by, where no names are: laid out as theirs are, its type symbols' places and
+ * its gender mark. Its icon isn't needed: the team's six are known, so these tell them apart (placeOurs).
+ */
+export interface OurLook {
+  types: [TypeMark, TypeMark];
+  gender: 'M' | 'F' | 'N';
+}
+
+export function lookAtOurs(slot: Pixels, scale: number): OurLook {
+  const sub = (r: Rect) => inSlot(slot, scale, r);
+  return {types: [symbolColour(sub(IN_SLOT.types[0])), symbolColour(sub(IN_SLOT.types[1]))], gender: genderMark(sub(IN_SLOT.gender))};
+}
+
+/**
+ * A pixel of one of our slots' panels standing by: yellow-green once picked, violet (or its navy stripes) if not, red
+ * and green about even in it (the ♂ mark's blue has no red). A Bug or Dragon symbol comes near one of them, but never
+ * without its white glyph (noOurSymbol).
+ */
+export function isOurPanel(r: number, g: number, b: number): boolean {
+  return (g > 170 && r > 110 && r < 215 && b < 100 && g - b > 90) || (b > 85 && b > 1.6 * r && b > 1.8 * g && r >= 0.6 * g);
+}
+
+/** No symbol in one of our type places, just the panel (a single type shows on the right). */
+export const noOurSymbol = (s: TypeMark) => s.white < 0.15 && isOurPanel(...s.rgb);
 
 const roots = (h: Float32Array) => h.map(Math.sqrt);
 
@@ -388,13 +418,14 @@ export function colourDistance(a: ArrayLike<number>, b: ArrayLike<number>): numb
 
 /**
  * How badly a species' types fit the symbols shown: nothing for a colour within 20 levels of its type's, a point for
- * 60 off; two for a symbol where it has none, or none where it has one (a single type shows on the right).
+ * 60 off; two for a symbol where it has none, or none where it has one (a single type shows on the right). `none`:
+ * whether a place shows just its panel (theirs crimson, ours green or violet).
  */
-export function typeCost(look: SlotLook, types: readonly TypeName[]): number {
+export function typeCost(look: Pick<SlotLook, 'types'>, types: readonly TypeName[], none: (m: TypeMark) => boolean = noSymbol): number {
   const [left, right] = look.types;
   const off = (m: TypeMark, t: TypeName) => Math.max(0, typeOff(m, t) - 20) / 40;
-  if (types.length === 1) return (noSymbol(left) ? 0 : 2) + off(right, types[0]);
-  return (noSymbol(left) ? 2 : off(left, types[0])) + off(right, types[1]);
+  if (types.length === 1) return (none(left) ? 0 : 2) + off(right, types[0]);
+  return (none(left) ? 2 : off(left, types[0])) + off(right, types[1]);
 }
 
 /** A point if the gender mark says it can't be that species (♂ on a female-only one, none on one that has a gender…). */
@@ -420,4 +451,46 @@ export function rankIcons(look: SlotLook, table: readonly IconEntry[], n = 5): I
     all.push({name: e.name, shiny: shiny < normal, cost: fixed + Math.min(normal, shiny)});
   }
   return all.sort((a, b) => a.cost - b.cost).slice(0, n);
+}
+
+/** One of the team's six as team preview shows it: its types (before Mega Evolving) and its gender ('' either). */
+export interface Shown {
+  types: readonly TypeName[];
+  gender: IconEntry['gender'];
+}
+
+/** How much worse than the best a way of matching our places to the team can fit and still be taken as possible. */
+export const NEAR = 0.5;
+
+/**
+ * Which of the team's six each of our places standing by is: of every way of matching them (720 for six), the one
+ * whose types and gender marks fit best, its cost, and every other within NEAR of it (two the screen can't tell apart:
+ * the same types and gender). Null if the counts differ.
+ */
+export function placeOurs(looks: readonly OurLook[], team: readonly Shown[]): {order: number[]; cost: number; near: number[][]} | null {
+  const n = looks.length;
+  if (!n || team.length !== n) return null;
+  const cost = looks.map(look => team.map(t => typeCost(look, t.types, noOurSymbol) + genderCost(look.gender, t.gender)));
+  const all: {order: number[]; cost: number}[] = [];
+  const order: number[] = [];
+  const used = new Array<boolean>(n).fill(false);
+  const place = (sum: number) => {
+    const k = order.length;
+    if (k === n) {
+      all.push({order: [...order], cost: sum});
+      return;
+    }
+    for (let i = 0; i < n; i++) {
+      if (used[i]) continue;
+      used[i] = true;
+      order.push(i);
+      place(sum + cost[k][i]);
+      order.pop();
+      used[i] = false;
+    }
+  };
+  place(0);
+  all.sort((a, b) => a.cost - b.cost);
+  const best = all[0];
+  return {order: best.order, cost: best.cost, near: all.filter(x => x.cost <= best.cost + NEAR).map(x => x.order)};
 }

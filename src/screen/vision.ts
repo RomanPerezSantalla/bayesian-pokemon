@@ -47,29 +47,61 @@ export function place(area: Rect, r: Rect): Rect {
 }
 
 /**
- * Where the game's 16:9 picture is in a frame (any scale): an emulator's title bar and side toolbar, flat-coloured
- * rows and columns at the frame's edges, cut off; what's left fitted to 16:9.
+ * Where the game's 16:9 picture is in a frame (any scale): a window's thin frame (Edge capturing scrcpy's window keeps 3
+ * px of it, dark, down the sides, title bar too, and along the bottom), then an emulator's or window's title bar and
+ * side toolbar, flat-coloured rows and columns at the frame's edges, cut off; what's left fitted to 16:9.
  */
 export function gameArea(px: Pixels): Rect {
   const {width: W, height: H, data: d} = px;
   const near = (i: number, r: number, g: number, b: number) => Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 40;
-  // The chrome's colour: the top right corner, which is title bar or toolbar wherever there's any.
-  const c = (2 * W + (W - 3)) * 4;
+  const at = (x: number, y: number) => (y * W + x) * 4;
+  // A window's frame at an edge: one to four lines all (nine in ten of their pixels) in the outermost line's colour, as
+  // at its middle. More is chrome or the picture, left to the rest.
+  const thin = (line: (k: number) => (j: number) => number, n: number) => {
+    const m = line(0)(n >> 1);
+    const [r0, g0, b0] = [d[m], d[m + 1], d[m + 2]];
+    const framed = (k: number) => {
+      let same = 0;
+      for (let j = 0; j < n; j++) if (near(line(k)(j), r0, g0, b0)) same++;
+      return same >= 0.9 * n;
+    };
+    let k = 0;
+    while (k < 5 && framed(k)) k++;
+    return k > 4 ? 0 : k;
+  };
+  const fl0 = thin(k => j => at(k, j), H);
+  const fr0 = thin(k => j => at(W - 1 - k, j), H);
+  const fb0 = thin(k => j => at(j, H - 1 - k), W);
+  // The chrome's colour: by the top right corner, well inside any frame, which is title bar or toolbar wherever there's any.
+  const c = at(W - 1 - fr0 - 8, 2);
   const [r, g, b] = [d[c], d[c + 1], d[c + 2]];
+  // With a title bar, a frame down the sides shows across it too, even where the picture beside it is as dark as the
+  // frame (a black scene): up to 4 columns at each end of its third row not in its colour. The bottom's then as wide.
+  let n2 = 0;
+  for (let x = 0; x < W; x++) if (near(at(x, 2), r, g, b)) n2++;
+  const titled = n2 / W > 0.6;
+  const band = (x: (k: number) => number) => {
+    let k = 0;
+    while (k < 4 && !near(at(x(k), 2), r, g, b)) k++;
+    return k;
+  };
+  const fl = Math.max(fl0, titled ? band(k => k) : 0);
+  const fr = Math.max(fr0, titled ? band(k => W - 1 - k) : 0);
+  const fb = fb0 || (titled ? Math.min(fl, fr) : 0);
   const flatRow = (y: number) => {
     let n = 0;
-    for (let x = 0; x < W; x++) if (near((y * W + x) * 4, r, g, b)) n++;
-    return n / W > 0.6;
+    for (let x = fl; x < W - fr; x++) if (near(at(x, y), r, g, b)) n++;
+    return n / (W - fl - fr) > 0.6;
   };
   const flatCol = (x: number, y0: number) => {
     let n = 0;
-    for (let y = y0; y < H; y++) if (near((y * W + x) * 4, r, g, b)) n++;
-    return n / (H - y0) > 0.8;
+    for (let y = y0; y < H - fb; y++) if (near(at(x, y), r, g, b)) n++;
+    return n / (H - fb - y0) > 0.8;
   };
   const top = chrome(k => flatRow(k), H / 8);
-  const right = chrome(k => flatCol(W - 1 - k, top), W / 8);
-  const left = chrome(k => flatCol(k, top), W / 8);
-  return fit({x: left, y: top, w: W - left - right, h: H - top});
+  const right = fr + chrome(k => flatCol(W - 1 - fr - k, top), W / 8);
+  const left = fl + chrome(k => flatCol(fl + k, top), W / 8);
+  return fit({x: left, y: top, w: W - left - right, h: H - top - fb});
 }
 
 /**

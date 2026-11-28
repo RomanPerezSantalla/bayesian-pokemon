@@ -32,6 +32,27 @@ describe("the game's picture in a captured window", () => {
     expect(a.w).toBeCloseTo(1920, -1);
   });
 
+  it("Edge capturing scrcpy's window: its 3 px dark frame down the sides and along the bottom, then the light title bar (28 Nov)", () => {
+    // 1928×1114 as captured: the frame (dark, the title bar's rows too), a 30 px title bar, the game below, busy.
+    const dark: [number, number, number] = [22, 22, 22];
+    const px = frame(1928, 1114, dark, [
+      [3, 0, 1922, 30, [243, 247, 250]], [3, 30, 1922, 1081, [120, 60, 30]], [400, 300, 300, 200, [250, 250, 250]],
+      [900, 8, 200, 14, [30, 30, 30]],
+    ]);
+    const a = gameArea(px);
+    expect(Math.abs(a.y - 30)).toBeLessThan(1.5);
+    expect(Math.abs(a.x - 3)).toBeLessThan(1.5);
+    expect(Math.abs(a.w - 1922)).toBeLessThan(3);
+    expect(a.w / a.h).toBeCloseTo(16 / 9, 2);
+    // A black scene (a transition): the frame can't be told from the picture beside it, but it shows across the
+    // title bar, so the place found is the same.
+    const black = frame(1928, 1114, dark, [[3, 0, 1922, 30, [243, 247, 250]], [3, 30, 1922, 1081, [0, 0, 0]]]);
+    const k = gameArea(black);
+    expect(Math.abs(k.y - a.y)).toBeLessThan(1.5);
+    expect(Math.abs(k.x - a.x)).toBeLessThan(1.5);
+    expect(Math.abs(k.w - a.w)).toBeLessThan(3);
+  });
+
   it('a region placed on it, in frame pixels', () => {
     expect(place({x: 0, y: 33, w: 1920, h: 1080}, REGIONS.message)).toEqual({x: 200, y: 812, w: 1520, h: 80});
     // Half the size: half the pixels.

@@ -5,10 +5,10 @@ import {getGen} from '../data/dex';
 import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
-import type {IconGuess} from '../screen/preview';
+import type {IconGuess, OurLook, TypeMark, TypeName} from '../screen/preview';
 import type {SavedTeam} from '../state/store';
 import {allSpecies, toID} from '../data/dex';
-import {broughtFrom, chooseTheirs, formatFor, previewNameOf, sentOut, teamFor} from './autoBattle';
+import {broughtBy, broughtFrom, chooseTheirs, formatFor, previewNameOf, sentOut, shownAs, teamFor, teamFromLooks} from './autoBattle';
 
 const data = (f: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../public/data', f), 'utf8'));
 const formats = data('formats.json').formats as FormatInfo[];
@@ -131,5 +131,89 @@ Gholdengo @ Life Orb
     expect(formatFor('Ranked BattlesDouble Battle', formats, 'champions-singles')).toBe('champions-doubles');
     expect(formatFor('Ranked Battles Single Battle', formats, 'champions-doubles')).toBe('champions-singles');
     expect(formatFor('', formats, 'champions-singles')).toBe('champions-singles');
+  });
+});
+
+describe('your six standing by, where no names are shown (28 Nov)', () => {
+  const team = (id: string, paste: string): SavedTeam => ({id, name: id, paste, sets: parseTeam(paste), updated: 0});
+  // Saved in this order; the game shows them otherwise (below).
+  const round = team('round', `Arcanine-Hisui (F)
+- Rock Slide
+
+Indeedee
+- Hyper Voice
+
+Gardevoir-Mega
+- Hyper Voice
+
+Primarina
+- Round
+
+Gliscor
+- Acrobatics
+
+Kingambit
+- Kowtow Cleave`);
+  const other = team('water', `Grimmsnarl
+- Reflect
+
+Garchomp-Mega-Z
+- Dragon Pulse
+
+Milotic
+- Scald
+
+Gholdengo
+- Make It Rain
+
+Slowbro-Mega
+- Body Press
+
+Volcarona
+- Overheat`);
+  // The type symbols as the game colours them (a white glyph in each), the panel where there's none, the gender mark.
+  const COLOUR: Partial<Record<TypeName, [number, number, number]>> = {
+    Fire: [233, 41, 40], Rock: [175, 169, 129], Psychic: [239, 65, 118], Normal: [159, 161, 159], Fairy: [239, 122, 238],
+    Water: [40, 128, 238], Ground: [143, 81, 32], Flying: [127, 184, 237], Dark: [80, 64, 64], Steel: [102, 162, 183],
+  };
+  const sym = (t: TypeName): TypeMark => ({rgb: COLOUR[t]!, white: 0.45});
+  const panel: TypeMark = {rgb: [180, 197, 70], white: 0};
+  const looks = (shown: [TypeName[], OurLook['gender']][]): OurLook[] =>
+    shown.map(([types, gender]) => ({types: types.length === 1 ? [panel, sym(types[0])] : [sym(types[0]), sym(types[1])], gender}));
+  // As on 28 Nov: Indeedee, Gliscor, Primarina, Gardevoir, Kingambit, Arcanine-Hisui (♀).
+  const screen = looks([
+    [['Psychic', 'Normal'], 'M'], [['Ground', 'Flying'], 'M'], [['Water', 'Fairy'], 'M'], [['Psychic', 'Fairy'], 'M'],
+    [['Dark', 'Steel'], 'M'], [['Fire', 'Rock'], 'F'],
+  ]);
+
+  it('as team preview shows each: a Mega as its species, a regional forme as itself, a gender the set or species fixes', () => {
+    const [arcanine, indeedee, gardevoir] = round.sets.map(s => shownAs(gen, s));
+    expect(arcanine).toEqual({types: ['Fire', 'Rock'], gender: 'F'});
+    expect(indeedee).toEqual({types: ['Psychic', 'Normal'], gender: 'M'});
+    expect(gardevoir).toEqual({types: ['Psychic', 'Fairy'], gender: ''});
+    expect(shownAs(gen, other.sets[3]).gender).toBe('N');
+    expect(shownAs(gen, other.sets[1]).types).toEqual(['Dragon', 'Ground']);
+  });
+
+  it('the team the six are, and which is which, by their types and gender marks', () => {
+    const found = teamFromLooks([other, round], screen, gen)!;
+    expect(found.team).toBe(round);
+    expect(found.order).toEqual([1, 4, 3, 2, 5, 0]);
+    // Picked 1 3 4 2 - -: Indeedee, Gliscor, Primarina, Gardevoir. In the saved order those numbers named Arcanine
+    // instead of Gliscor.
+    expect(broughtBy([1, 3, 4, 2, null, null], {order: found.order, by: 'looks', near: found.near})).toEqual([1, 2, 3, 4]);
+    expect(broughtFrom([1, 3, 4, 2, null, null], [0, 1, 2, 3, 4, 5])).toEqual([0, 1, 2, 3]);
+  });
+
+  it("no team saved fits: none taken (so nothing's taken as brought)", () => {
+    expect(teamFromLooks([other], screen, gen)).toBeNull();
+  });
+
+  it("two the screen can't tell apart, one picked and one not: which were brought isn't known", () => {
+    const placed = {order: [0, 1, 2, 3, 4, 5], by: 'looks' as const, near: [[0, 1, 2, 3, 4, 5], [0, 1, 2, 5, 4, 3]]};
+    expect(broughtBy([1, 2, 3, 4, null, null], placed)).toBeUndefined();
+    // Neither picked, or both: the same four either way.
+    expect(broughtBy([1, 2, 3, null, 4, null], placed)).toEqual([0, 1, 2, 4]);
+    expect(broughtBy([1, 2, null, 3, null, 4], placed)).toEqual([0, 1, 3, 5]);
   });
 });

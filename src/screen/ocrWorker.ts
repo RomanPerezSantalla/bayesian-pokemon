@@ -8,8 +8,8 @@
 import * as ort from 'onnxruntime-web/wasm';
 import ICONS from '../data/icons.gen.json';
 import {
-  gameBox, HEADER, iconTable, IN_OUR_SLOT, lookAt, medianOf, previewScreen, rankIcons, slotBox, type IconEntry,
-  type IconGuess, type PreviewScreen, type StoredIcon,
+  gameBox, HEADER, iconTable, IN_OUR_SLOT, lookAt, lookAtOurs, medianOf, previewScreen, rankIcons, slotBox, type IconEntry,
+  type IconGuess, type OurLook, type PreviewScreen, type StoredIcon,
 } from './preview';
 import {
   alike, boxShown, ctcText, gameArea, hpNumber, MESSAGE_LEFT, place, recInput, REGIONS, samePrint, textAmount, textLines,
@@ -27,9 +27,13 @@ export type Reading =
   | {kind: 'command'; field: string}
   /**
    * Team preview: each of their six's likeliest species, best first; the header ("Ranked Battles Double Battle"); and
-   * on our side, the names (choosing) or each one's number once picked (standing by; null: not brought).
+   * on our side, the names (choosing) or, standing by, each one's number once picked (null: not brought) and its type
+   * symbols and gender mark (`ours`: no names are shown then, these say which of the team it is).
    */
-  | {kind: 'preview'; screen: PreviewScreen; theirs: IconGuess[][]; header: string; names?: string[]; picks?: (number | null)[]};
+  | {
+    kind: 'preview'; screen: PreviewScreen; theirs: IconGuess[][]; header: string; names?: string[]; picks?: (number | null)[];
+    ours?: OurLook[];
+  };
 
 export type OcrIn =
   | {type: 'load'; base: string}
@@ -187,8 +191,11 @@ const hpBoxes = new Map<string, {print: Uint16Array | null; read: Uint16Array | 
 
 /** Team preview's screen as seen last frame (it's taken as up when seen twice running). */
 let previewLast: PreviewScreen | null = null;
-/** Team preview up: their slots over its last few frames, and what's been read and told. */
-let preview: {screen: PreviewScreen; frames: number; slots: Pixels[][]; told: string; header: string; names?: string[]; picks?: (number | null)[]} | null = null;
+/** Team preview up: their slots (and ours, standing by) over its last few frames, and what's been read and told. */
+let preview: {
+  screen: PreviewScreen; frames: number; slots: Pixels[][]; ourSlots: Pixels[][]; told: string; header: string; names?: string[];
+  picks?: (number | null)[]; ours?: OurLook[];
+} | null = null;
 let icons: IconEntry[] | null = null;
 /** Their slots are compared over this many frames (lasers sweep across them), and looked at again as often. */
 const PREVIEW_FRAMES = 8;
@@ -330,12 +337,16 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
     if (!screen) preview = null;
     return;
   }
-  if (!preview || preview.screen !== screen) preview = {screen, frames: 0, slots: [[], [], [], [], [], []], told: '', header: ''};
+  if (!preview || preview.screen !== screen) preview = {screen, frames: 0, slots: [[], [], [], [], [], []], ourSlots: [[], [], [], [], [], []], told: '', header: ''};
   const pv = preview;
   pv.frames++;
+  const keep = (frames: Pixels[], px: Pixels) => {
+    frames.push(px);
+    if (frames.length > PREVIEW_FRAMES) frames.shift();
+  };
   for (let k = 0; k < 6; k++) {
-    pv.slots[k].push(grabBox(slotBox(a, 'theirs', screen, k)));
-    if (pv.slots[k].length > PREVIEW_FRAMES) pv.slots[k].shift();
+    keep(pv.slots[k], grabBox(slotBox(a, 'theirs', screen, k)));
+    if (screen === 'standby') keep(pv.ourSlots[k], grabBox(slotBox(a, 'ours', screen, k)));
   }
   // Read once three frames are in (under a second), then every few seconds while it's up (the guesses told if changed).
   if (pv.frames !== 3 && pv.frames % PREVIEW_FRAMES !== 0) return;
@@ -355,6 +366,7 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
         const digit = /[1-4]/.exec(await readBox(slotBox(a, 'ours', screen, k, IN_OUR_SLOT.pick)));
         pv.picks.push(digit ? Number(digit[0]) : null);
       }
+      pv.ours = pv.ourSlots.map(frames => lookAtOurs(medianOf(frames), a.w / 1920));
     }
   }
   icons ??= iconTable(ICONS.icons as StoredIcon[]);
@@ -362,7 +374,10 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
   const key = JSON.stringify([theirs.map(g => g[0]?.name), pv.names, pv.picks]);
   if (key === pv.told) return;
   pv.told = key;
-  items.push({kind: 'preview', screen, theirs, header: pv.header, ...(pv.names ? {names: pv.names} : {}), ...(pv.picks ? {picks: pv.picks} : {})});
+  items.push({
+    kind: 'preview', screen, theirs, header: pv.header, ...(pv.names ? {names: pv.names} : {}), ...(pv.picks ? {picks: pv.picks} : {}),
+    ...(pv.ours ? {ours: pv.ours} : {}),
+  });
 }
 
 let queue: Promise<void> = Promise.resolve();
