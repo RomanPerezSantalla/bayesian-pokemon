@@ -1955,6 +1955,9 @@ export class Narrator {
     const was = now.turns?.[key];
     this.edit({kind: 'lasts', key, turns: t.left});
     if (t.total === 8 && may) this.io.apply(bb => logReveal(bb, {side: 'opp', slot: may.slot}, 'item', may.item));
+    // Set for 5 by one of theirs that might have held what makes it 8: it doesn't (8 Dec: a Pelipper's rain read "5/5"
+    // from its first turn, and its Damp Rock kept at 32%, the "maybe" dropped as the timer was read).
+    else if (t.total === 5 && may && !may.past) this.io.apply(bb => logReveal(bb, {side: 'opp', slot: may.slot}, 'item', may.item, true));
     if (was !== t.left) notes.push(`${t.label}: ${t.left} turn${t.left === 1 ? '' : 's'} left, as the game counts`);
     return notes;
   }

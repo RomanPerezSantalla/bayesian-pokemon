@@ -16,6 +16,7 @@ import {
 import {indexOfMove, isChoiceItem, isPseudoMove, itemFactors, movesLogLik, predictMoves, type MoveModel} from './moveset';
 import {powerFromHistory} from './power';
 import {NO_ITEM, OTHER_ITEM, buildMonSpace, type MonSpace} from './prior';
+import {silentItems} from './silence';
 import {TERRAIN_ABILITY, WEATHER_ABILITY} from './state';
 import {
   DROP_REACT_ITEMS, ENTRY_ANNOUNCE, INTIMIDATE_REACT, INTIMIDATE_REACT_ITEMS, SEEDS, announceLikelihood, entryItems,
@@ -541,6 +542,8 @@ function gatherEvidence(ctx: Ctx, facts: Facts[], logPost: (Float64Array | null)
       apply(ev.id, ev.mon.slot, 'reveal', ev.seen ? `${ev.seen} ${what}` : `nothing shown ${what}`, checkLikelihood(space, ev));
     }
   }
+  // What their items would have shown and didn't: Leftovers at a turn's end, an orb, White Herb, an Eject Button.
+  for (const s of silentItems(ctx)) apply(s.eventId, s.slot, 'trigger', s.note, s.raw);
   // Open team sheet entries act like reveals.
   battle.oppSheet?.forEach((set, j) => {
     const space = spaces[j];

@@ -15,7 +15,9 @@ import {createBattle} from '../../../engine/battle';
 import {computeBeliefs} from '../../../engine/posterior';
 import type {ActionEvent, Battle, SideID} from '../../../engine/types';
 import type {MonSummary} from '../../../engine/worker';
-import {hitState} from '../../../engine/likelihood';
+import {POPUP_UNREAD, actionLikelihoods, hitState, type Ctx, type SlotLikelihood} from '../../../engine/likelihood';
+import {buildMonSpace} from '../../../engine/prior';
+import {silentItems} from '../../../engine/silence';
 import {inCommand, maxHPOf} from '../../../engine/state';
 import {powerFromHistory} from '../../../engine/power';
 import {stillToMove, turnActions, undo} from '../actions';
@@ -1446,6 +1448,17 @@ describe('screens, weather and terrain that may last 8 turns (6 Oct)', () => {
     expect(items(r)).toEqual([['Damp Rock', false, 0]]);
     expect(r.b.live.field.weather).toBe('Rain');
   });
+
+  it('…and shown on the move-select screen as 5 turns of 5: no Damp Rock (8 Dec: kept at 32%, the maybe dropped)', () => {
+    const r = rig({me: [0, 1], opp: [null, null]}, {preview: ['Pelipper', 'Archaludon', 'Sableye', 'Sneasler']});
+    const select = (field: string) => r.n.feed(readingEvents(r.b, gen, () => undefined, {kind: 'command', field}));
+    r.read('Kim sent out Pelipper and Archaludon!', "Pelipper's Drizzle", 'It started to rain!');
+    select('Rain5/5');
+    select('Rain5/5');
+    expect(items(r)).toEqual([['Damp Rock', true, 0]]);
+    expect(r.b.live.field.mayLast?.weather).toBeUndefined();
+    expect(r.b.live.field.turns?.weather).toBe(5);
+  });
 });
 
 describe('binding moves as the game writes them (6 Oct)', () => {
@@ -1851,3 +1864,211 @@ describe('the 7 Dec night games (review)', () => {
       .toEqual([{kind: 'use', actor: {side: 'me', slot: 0}, move: 'Psychic Noise'}]);
   });
 });
+
+describe("what their items would have shown, and didn't (8 Dec)", () => {
+  // The test data, with these items given these Pokémon (their shares made up).
+  const s = structuredClone(data('structure-doubles.json')) as Structure;
+  s.species.Corviknight.items = [['Leftovers', 0.4], ['Rocky Helmet', 0.3], ['Eject Button', 0.2], ['Sitrus Berry', 0.1]];
+  s.species.Gliscor.items = [['Toxic Orb', 0.5], ['Leftovers', 0.3], ['Life Orb', 0.2]];
+  s.species.Toxapex.items = [['Toxic Orb', 0.3], ['Leftovers', 0.7]];
+  s.species.Kingambit.items = [['Shuca Berry', 0.4], ['Black Glasses', 0.4], ['Leftovers', 0.2]];
+  // Not in the test data (its shares are Showdown's in the app): Corviknight's entry, a Rillaboom's ability and items.
+  s.species.Rillaboom = {
+    ...structuredClone(s.species.Corviknight), abilities: [['Grassy Surge', 1]], items: [['Grassy Seed', 0.3], ['Miracle Seed', 0.7]],
+    moves: [['Fake Out', 1], ['Grassy Glide', 1], ['Wood Hammer', 1], ['Protect', 1]], teammates: [],
+  };
+  s.preview.Rillaboom = ['Rillaboom'];
+  const fmt = fuse(infos.find(f => f.id === 'champions-doubles')!, s, null);
+  const preview = ['Corviknight', 'Gliscor', 'Sneasler', 'Kingambit'];
+  const ctxOf = (b: Battle): Ctx => ({
+    fmt, gen, battle: b,
+    spaces: b.oppPreview.map((name, j) => buildMonSpace(fmt, gen, name, b.oppPreview.filter((_, k) => k !== j), {items: [], abilities: [], moves: []})),
+  });
+  /** What each piece of evidence on one of theirs weighs down: its note, and the items, by how much. */
+  const weighs = (b: Battle, slot: number, list?: (ctx: Ctx) => Pick<SlotLikelihood, 'slot' | 'raw' | 'note'>[]) => {
+    const ctx = ctxOf(b);
+    const space = ctx.spaces[slot]!;
+    return (list ?? silentItems)(ctx).filter(x => x.slot === slot).map(x => {
+      const by: Record<string, number> = {};
+      for (let h = 0; h < space.n; h++) if (x.raw[h] !== 1) by[space.formes[space.f[h]].items[space.i[h]]] = x.raw[h];
+      return [x.note, by] as [string, Record<string, number>];
+    });
+  };
+  const turnOver = (r: ReturnType<typeof rig>) => r.n.feed([{kind: 'endTurn'}]);
+
+  it('Leftovers: hurt as a turn ends, no pop-up and its box no higher: by the pop-ups the reader misses, 1 in 92', () => {
+    const play = (...after: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
+      r.read('Charizard used Heat Wave!', 'The opposing Corviknight 70', 'The opposing Gliscor 80');
+      turnOver(r);
+      r.read(...after, 'Charizard used Protect!', 'Charizard protected itself!');
+      r.n.commit();
+      return r;
+    };
+    const none = play();
+    expect(weighs(none.b, 0)).toContainEqual(['no Leftovers at the end of turn 1', {Leftovers: POPUP_UNREAD}]);
+    expect(computeBeliefs(fmt, none.b).notes).toContainEqual(expect.objectContaining({slot: 0, kind: 'trigger', note: 'no Leftovers at the end of turn 1'}));
+    // Its box read higher before anything moved: healed, its pop-up unread maybe: nothing said of it. Shown: a reveal.
+    const notes = (r: ReturnType<typeof rig>) => weighs(r.b, 0).map(([note]) => note);
+    expect(notes(play('The opposing Corviknight 76'))).not.toContain('no Leftovers at the end of turn 1');
+    expect(notes(play("Corviknight's Leftovers", 'The opposing Corviknight 76'))).not.toContain('no Leftovers at the end of turn 1');
+    // The battle's last turn has no end: nothing.
+    const last = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
+    last.read('Charizard used Heat Wave!', 'The opposing Corviknight 70', 'The opposing Gliscor 80');
+    turnOver(last);
+    expect(weighs(last.b, 0)).toEqual([]);
+  });
+
+  it("Leftovers: once a time it's out (a misreading of who's out would count every turn); in Grassy Terrain, a sixteenth's rise is the terrain's", () => {
+    // 8 Dec: a Camerupt's box, filed under the Avalugg-Hisui it had replaced, counted against Avalugg's Leftovers four turns.
+    const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
+    r.read('Charizard used Heat Wave!', 'The opposing Corviknight 70', 'The opposing Gliscor 80');
+    turnOver(r);
+    r.read('Incineroar used Protect!', 'Incineroar protected itself!');
+    turnOver(r);
+    r.read('Kim withdrew Corviknight!', 'Kim sent out Sneasler!', 'Charizard used Protect!', 'Charizard protected itself!');
+    turnOver(r);
+    r.read('Kim withdrew Sneasler!', 'Kim sent out Corviknight!', 'Incineroar used Protect!', 'Incineroar protected itself!');
+    turnOver(r);
+    r.read('Charizard used Protect!', 'Charizard protected itself!');
+    r.n.commit();
+    const leftovers = (b: Battle, slot: number) => weighs(b, slot).map(([note]) => note).filter(n => n.startsWith('no Leftovers'));
+    expect(leftovers(r.b, 0)).toEqual(['no Leftovers at the end of turn 1', 'no Leftovers at the end of turn 4']);
+
+    // Kingambit, on the ground: up by a sixteenth is Grassy Terrain's heal alone; by an eighth, Leftovers' too, its pop-up unread.
+    const grassy = (rise: number, from = 70) => {
+      const g = rig({me: [0, 1], opp: [3, 0]}, {fmt, preview});
+      g.b.live.field.terrain = 'Grassy';
+      g.read('Charizard used Heat Wave!', `The opposing Kingambit ${from}`, 'The opposing Corviknight 80');
+      turnOver(g);
+      g.read(`The opposing Kingambit ${from + rise}`, 'Charizard used Protect!', 'Charizard protected itself!');
+      g.n.commit();
+      expect(g.b.live.field.terrain).toBe('Grassy');
+      return leftovers(g.b, 3);
+    };
+    expect(grassy(6)).toEqual(['no Leftovers at the end of turn 1']);
+    expect(grassy(12)).toEqual([]);
+    // At 95%, the terrain's heal (first) leaves it full: Leftovers has nothing to heal, and shows nothing.
+    expect(grassy(5, 95)).toEqual([]);
+    expect(grassy(6, 92)).toEqual(['no Leftovers at the end of turn 1']);
+  });
+
+  it('a Toxic Orb: no status as its first turn on the field ends (once); none looked for on a Poison type', () => {
+    const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview: ['Gliscor', 'Toxapex', 'Sneasler', 'Kingambit']});
+    for (const line of ['Charizard used Protect!', 'Incineroar used Parting Shot!']) {
+      r.read(line);
+      turnOver(r);
+    }
+    r.read('Charizard used Protect!', 'Charizard protected itself!');
+    r.n.commit();
+    expect(weighs(r.b, 0)).toEqual([['no status from an orb at the end of turn 1', {'Toxic Orb': POPUP_UNREAD}]]);
+    expect(weighs(r.b, 1)).toEqual([]);
+  });
+
+  it("White Herb: their own Close Combat's drops kept, nothing shown; the first drop only, and none if it showed", () => {
+    const play = (...shown: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview: ['Sneasler', 'Corviknight', 'Gliscor', 'Kingambit']});
+      r.read('The opposing Sneasler used Close Combat!', 'Incineroar 120', "The opposing Sneasler's Defense and Sp. Def fell!", ...shown);
+      turnOver(r);
+      r.read('The opposing Sneasler used Close Combat!', 'Incineroar 40', "The opposing Sneasler's Defense and Sp. Def fell!");
+      r.n.commit();
+      return r;
+    };
+    expect(weighs(play().b, 0)).toEqual([['no White Herb after its Close Combat', {'White Herb': POPUP_UNREAD}]]);
+    expect(weighs(play("Sneasler's White Herb", 'The opposing Sneasler returned its stats to normal using its White Herb!').b, 0)).toEqual([]);
+  });
+
+  it('an Eject Button: hit, lived and stayed in with nothing shown; not when it was switched out with it', () => {
+    const play = (...after: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
+      r.read('Incineroar used Fake Out!', 'The opposing Corviknight 92', ...after);
+      turnOver(r);
+      r.read('Charizard used Protect!', 'Charizard protected itself!');
+      r.n.commit();
+      return r;
+    };
+    expect(weighs(play().b, 0)).toContainEqual(["no Eject Button after Incineroar's Fake Out", {'Eject Button': POPUP_UNREAD}]);
+    const out = play("Corviknight's Eject Button", 'The opposing Corviknight is switched out with the Eject Button!', 'Kim sent out Sneasler!');
+    expect(weighs(out.b, 0).map(([note]) => note)).not.toContain("no Eject Button after Incineroar's Fake Out");
+  });
+
+  it("Rocky Helmet: my contact move, no pop-up, by 1 in 92, whatever my move's own recoil took; my box down by a sixth otherwise, nothing", () => {
+    const helmet = (move: string, ...after: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
+      r.read(`Incineroar used ${move}!`, 'The opposing Corviknight 92', ...after);
+      r.n.commit();
+      const ev = r.b.events.find((e): e is ActionEvent => e.kind === 'action')!;
+      return weighs(r.b, 0, ctx => actionLikelihoods(ctx, ev).filter(l => l.kind === 'trigger'))[0]?.[1];
+    };
+    const full = rig({me: [0, 1], opp: [0, 1]}).b.live.mons.me1.hp;
+    expect(helmet('Fake Out')).toEqual({'Rocky Helmet': POPUP_UNREAD});
+    // My box down by the helmet's sixth, nothing else to take it: it says the helmet hurt mine, as likely misread as the pop-up missed.
+    expect(helmet('Fake Out', `Incineroar ${full - Math.floor(full / 6)}`)).toBeUndefined();
+    // Flare Blitz's own recoil: my box's fall is that, the pop-up alone counts (8 Dec: a recoil move of mine had kept an Indeedee-F at 51%).
+    expect(helmet('Flare Blitz', `Incineroar ${full - 30}`)).toEqual({'Rocky Helmet': POPUP_UNREAD});
+    // Mine fainted at its move (to a Rough Skin first, say): no helmet looked for.
+    expect(helmet('Fake Out', 'Incineroar 0', 'Incineroar fainted!')).toBeUndefined();
+  });
+
+  it("a pop-up read on a hit whose box wasn't counts (8 Dec: an Incineroar's Sitrus Berry, kept at 61%); one not shown there doesn't", () => {
+    const trig = (...lines: string[]) => {
+      const r = rig({me: [0, 2], opp: [0, 3]}, {fmt, preview});
+      r.read(...lines);
+      r.n.commit();
+      const ev = r.b.events.find((e): e is ActionEvent => e.kind === 'action')!;
+      return {ev, by: (slot: number) => weighs(r.b, slot, ctx => actionLikelihoods(ctx, ev).filter(l => l.kind !== 'speed'))};
+    };
+    const sitrus = trig('Charizard used Air Slash!', "Corviknight's Sitrus Berry", 'The opposing Corviknight had its HP restored.');
+    expect(sitrus.ev.hits).toEqual([expect.objectContaining({unread: true, triggers: ['sitrus']})]);
+    expect(sitrus.by(0)).toEqual([['item / ability messages', {Leftovers: 0, 'Rocky Helmet': 0, 'Eject Button': 0, '(other)': 0}]]);
+    // Its box unread, no Shuca Berry shown: it may not have been hit at all. Nothing, nor any damage.
+    const eq = trig('Garchomp used Earthquake!', "It doesn't affect the opposing Corviknight...", "It doesn't affect Charizard...",
+      "It's super effective on the opposing Kingambit!");
+    expect(eq.ev.hits.find(h => h.target.side === 'opp' && h.target.slot === 3)?.unread).toBe(true);
+    expect(eq.by(3)).toEqual([]);
+  });
+
+  it("a terrain's seed: in with its own terrain, its ability's pop-up read and no seed's, by 1 in 92 (8 Dec: an Indeedee-F at 19% Psychic Seed)", () => {
+    // Its pop-up taken in as a plain reveal (the beliefs not in yet, as a battle starts): the check on its way in, made as
+    // the moves are chosen, has the terrain up then and its ability as its answer, and no seed is asked about after.
+    const play = (...seed: string[]) => {
+      const r = rig({me: [null, null], opp: [null, null]}, {fmt, preview: ['Corviknight', 'Gliscor', 'Rillaboom', 'Kingambit'], beliefs: false});
+      r.read('Kim sent out Rillaboom and Corviknight!', 'Go! Charizard and Incineroar!', "Rillaboom's Grassy Surge",
+        'Grass grew to cover the battlefield!', ...seed);
+      r.n.feed([{kind: 'endTurn'}]);
+      r.read('Charizard used Protect!', 'Charizard protected itself!');
+      r.n.commit();
+      return {r, by: weighs(r.b, 2)};
+    };
+    const none = play();
+    expect(none.r.b.events.filter(e => e.kind === 'check' && e.mon.slot === 2 && e.context !== 'intimidate')
+      .map(e => e.kind === 'check' && [e.context, e.seen, e.terrain])).toEqual([['entry', 'Grassy Surge', 'Grassy']]);
+    expect(none.by).toEqual([['no Grassy Seed as it came in', {'Grassy Seed': POPUP_UNREAD}]]);
+    expect(play("Rillaboom's Grassy Seed", "The opposing Rillaboom's Defense rose!").by).toEqual([]);
+  });
+
+  it("their Life Orb not said: by 1 in 92 when its box's fall is its own recoil's; said, the hit's box unread, it's Life Orb", () => {
+    const lo = (...lines: string[]) => {
+      const r = rig({me: [0, 1], opp: [1, 0]}, {fmt, preview});
+      r.read(...lines);
+      r.n.commit();
+      const ev = r.b.events.find((e): e is ActionEvent => e.kind === 'action')!;
+      return weighs(r.b, 1, ctx => actionLikelihoods(ctx, ev).filter(l => /Life Orb/.test(l.note)));
+    };
+    expect(lo('The opposing Gliscor used Double-Edge!', 'Charizard 100', 'The opposing Gliscor 85')).toEqual([['no Life Orb recoil', {'Life Orb': POPUP_UNREAD}]]);
+    // A fall nothing else explains: its box says Life Orb, as likely misread as the line missed. Nothing.
+    expect(lo('The opposing Gliscor used Facade!', 'Charizard 100', 'The opposing Gliscor 90')).toEqual([['no Life Orb recoil', {}]]);
+    expect(lo('The opposing Gliscor used Stone Edge!', "It's super effective on Charizard!", "The opposing Gliscor's Life Orb",
+      'The opposing Gliscor lost some of its HP!')).toEqual([['Life Orb recoil', {'Toxic Orb': 0, Leftovers: 0, '(other)': 0}]]);
+  });
+
+  it('a resist berry: hit super effectively, no pop-up: by 1 in 92 (8 Dec: an Incineroar kept at 29% Chople Berry)', () => {
+    const r = rig({me: [0, 2], opp: [0, 3]}, {fmt, preview});
+    r.read('Garchomp used Earthquake!', "It doesn't affect the opposing Corviknight...", "It doesn't affect Charizard...",
+      "It's super effective on the opposing Kingambit!", 'The opposing Kingambit 45');
+    r.n.commit();
+    const ev = r.b.events.find((e): e is ActionEvent => e.kind === 'action')!;
+    expect(weighs(r.b, 3, ctx => actionLikelihoods(ctx, ev).filter(l => l.kind === 'trigger'))).toEqual([['item / ability messages', {'Shuca Berry': POPUP_UNREAD}]]);
+  });
+});
+

@@ -17,7 +17,7 @@ import {
 } from './calc';
 import {DROP_REACT, DROP_REACT_ITEMS, announceLikelihood} from './abilities';
 import {
-  CONTACT_PUNISH, DAMAGE_NOT_FROM_STATS, RISES_BEFORE_HIT, attackerAbilityStatusChance, moveFx, moveStatusChance, type MoveFx,
+  CONTACT_PUNISH, DAMAGE_NOT_FROM_STATS, RISES_BEFORE_HIT, attackerAbilityStatusChance, moveFx, moveStatusChance,
 } from './moves';
 import {hitsOn, powerFromHistory} from './power';
 import {NO_ITEM, type FormeSpace, type MonSpace} from './prior';
@@ -365,26 +365,37 @@ export function enduring(battle: Battle, ev: ActionEvent, target: MonRef): boole
 }
 
 /**
- * Narrated, Life Orb's recoil neither said nor in its HP box: the chance it came all the same, both missed. A line can
- * go unread, but the box is read whenever its number changes and settles, and the move keeps that reading as its HP
- * after: every Life Orb and recoil hit of theirs logged from the screen had one, all but five on 2 Dec, the game having
- * just moved their boxes. The line itself was read after all 59 moves that hurt something by a Pokémon that showed Life
- * Orb in the saved battles (8 Dec), so this is what that measures, not a guess: the rule of succession on none missed
- * in 59. Not 0, which no later line could undo (8 Dec: a Regidrago's Dragon Energy, at 100% before and after, had kept
- * Life Orb at 40%).
+ * The chance one of their items worked and its pop-up went unread: what an item that would have shown and didn't
+ * (Life Orb, Leftovers, Rocky Helmet, a resist berry, White Herb, an Eject Button…; silence.ts) leaves of it. Measured,
+ * not guessed: in the saved battles (8 Dec, .cache/replay/items.check.ts on the reader's own log), every pop-up of theirs
+ * that was due where the item was known some other way was read, 90 of 90: Leftovers at the end of 34 turns it was out
+ * and hurt, after its first, Life Orb after 27 moves that hurt something, after its first, and 29 one-use items (Focus
+ * Sash, White Herb, resist berries, an Eject Button) whose line naming them was read. The rule of succession on none
+ * missed in 90. Not 0, which no later reading could undo (8 Dec: a Regidrago's Dragon Energy, at 100% before and after,
+ * had kept Life Orb at 40%). Their first showings aren't counted: each was read, or it wouldn't be known.
  */
-const RECOIL_UNREAD = (0 + 1) / (59 + 2);
+export const POPUP_UNREAD = (0 + 1) / (90 + 2);
 
 /**
- * Its HP box showed it lost nothing over its move: no reading of it kept, or one no lower than before (known then, not
- * estimated). Not for a move that changes its HP itself (drain, recoil, a cost, Explosion), which can hide Life Orb's,
- * nor one that takes it out (U-turn, Volt Switch, Flip Turn): it can be gone before its box is read.
+ * A pop-up that would show with this hypothesis's item (`would`), and was shown or not: shown, it fits only an item that
+ * shows it; not shown, one that would have went unread, at `unshown`.
  */
-function boxKept(ev: ActionEvent, before: MonCondition, fx: MoveFx): boolean {
-  if (fx.dr || fx.rc || fx.hpc || fx.sd || fx.sw) return false;
-  if (ev.actorHpAfter === undefined) return true;
-  return !before.hpUnknown && !before.hpEstimated && ev.actorHpAfter >= before.hp;
+const shownOrNot = (shown: boolean, would: boolean, unshown: number) => (shown ? (would ? 1 : 0) : would ? unshown : 1);
+
+/**
+ * The mover's HP box says an item of the other side's, or its own, hurt it when the pop-up wasn't read: known before, read
+ * after its move, and lower by more than what else it can have lost (`explained`; Infinity for its move's own recoil or
+ * cost, which can hide anything). Then the pop-up not shown is no evidence (the box saying it happened is as likely
+ * misread as the pop-up missed). Kept, unread, or its fall explained: the pop-up alone counts, at POPUP_UNREAD (8 Dec:
+ * recoil from a move of mine had kept an Indeedee-F at 51% Rocky Helmet).
+ */
+function boxSpeaks(ev: ActionEvent, before: MonCondition, explained: number): boolean {
+  if (ev.actorHpAfter === undefined || before.hpUnknown || before.hpEstimated) return false;
+  return ev.actorHpAfter < before.hp - explained;
 }
+
+/** Its item works: held, neither Klutz nor Magic Room stopping it. */
+const itemWorks = (v: {has: boolean; ability: string}, snap: Snapshot) => v.has && v.ability !== 'Klutz' && !snap.field.magicRoom;
 
 export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
   const {gen, fmt, battle} = ctx;
@@ -481,18 +492,24 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       }
     }
 
-    // Life Orb announces itself after every damaging hit, and its recoil shows in its HP box.
+    // Life Orb announces itself after every damaging hit, and its recoil shows in its HP box. Shown, it's Life Orb, whatever
+    // was read of the hits.
     const dealt = ev.hits.some(x => x.target.side === 'me' && !x.noEffect && !x.unread
       && (x.beforeUnknown || x.fainted || x.healed || x.hpAfter < x.hpBefore));
-    if (damaging && dealt) {
-      const seen = ev.actorTriggers.includes('lifeorb');
-      // Not said: tapped in, there was none; narrated, the line can go unread, but not with its HP box unchanged too.
-      const unsaid = !ev.narrated ? 0 : boxKept(ev, oppCond, fx) ? RECOIL_UNREAD : 1;
+    const seen = ev.actorTriggers.includes('lifeorb');
+    if (damaging && (dealt || seen)) {
+      // Not said: tapped in, there was none; narrated, its line went unread (POPUP_UNREAD), unless its box says it fell
+      // to it (lower by more than its move's own recoil or cost, or a Rocky Helmet of mine shown, explain), it fainted at
+      // its move (to a Rocky Helmet or Rough Skin first: no recoil then), or the move takes it out (Explosion; U-turn, Volt
+      // Switch, Flip Turn: it can be gone before its box is read).
+      const explained = fx.rc || fx.hpc || ev.actorTriggers.includes('helmet') ? Infinity : 0;
+      const unsaid = !ev.narrated ? 0
+        : fx.sd || fx.sw || ev.actorHpAfter === 0 || boxSpeaks(ev, oppCond, explained) ? 1 : POPUP_UNREAD;
       const raw = new Float64Array(space.n);
       for (let h = 0; h < space.n; h++) {
         const v = hypView(fmt, space, h, oppCond);
         const exempt = v.ability === 'Magic Guard' || (v.ability === 'Sheer Force' && !!moveData?.secondaries);
-        const recoil = v.has && v.item === 'Life Orb' && !exempt;
+        const recoil = itemWorks(v, snap) && v.item === 'Life Orb' && !exempt;
         raw[h] = recoil ? (seen ? 1 : unsaid) : seen ? 0 : 1;
       }
       out.push({slot, raw, kind: 'trigger', note: seen ? 'Life Orb recoil' : 'no Life Orb recoil'});
@@ -504,17 +521,40 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
   const set = battle.myTeam[ev.actor.slot];
   if (!set || !damaging) return out;
   const myCond = condOf(snap, ev.actor, 1);
-  const attacker = makePokemon(gen, mySpec(gen, fmt, set, myCond), myCond, faintedCount(snap, 'me'), myCond.hp || undefined);
+  const mine = mySpec(gen, fmt, set, myCond);
+  const attacker = makePokemon(gen, mine, myCond, faintedCount(snap, 'me'), myCond.hp || undefined);
   const field = makeField(fmt.gameType, snap.field, 'me', {helpingHand: ev.helpingHand, charge: myCond.charged, ...aura});
   const oppHits = ev.hits.filter(x => x.target.side === 'opp');
+  // Narrated, a pop-up of theirs not shown: the chance it showed all the same, unread (not narrated: none, as entered).
+  const unshown = ev.narrated ? POPUP_UNREAD : 0;
+  // Unnerve (As One) on my side: no berry of theirs is eaten.
+  const unnerve = snap.active.me.some(s => {
+    const other = s === null ? undefined : battle.myTeam[s];
+    const c = other && condOf(snap, {side: 'me', slot: s!}, 1);
+    return !!c && /^(Unnerve|As One)/.test(currentAbility(c, mySpec(gen, fmt, other, c).ability) ?? '');
+  });
+  // Rocky Helmet on my contact: what keeps it off mine. Not shown: unread, as any pop-up of theirs, unless my box (read
+  // to the HP point) says it hurt mine (lower by more than my move's own recoil or cost, or my Life Orb's, explain), or
+  // mine fainted at its move (to a Rough Skin first, say: no helmet then).
+  const myItem = heldItem(myCond, set.item);
+  const myAbility = currentAbility(myCond, mine.ability);
+  const padded = myAbility === 'Magic Guard' || myAbility === 'Long Reach' || myItem === 'Protective Pads' || (myItem === 'Punching Glove' && !!fx.pun);
+  const orbLoss = myItem === 'Life Orb' && myAbility !== 'Magic Guard' && !(myAbility === 'Sheer Force' && !!moveData?.secondaries)
+    ? Math.floor(attacker.maxHP() / 10) : 0;
+  const helmetUnshown = !ev.narrated ? 0
+    : ev.actorHpAfter === 0 || boxSpeaks(ev, myCond, fx.rc || fx.hpc ? Infinity : orbLoss) ? 1 : POPUP_UNREAD;
 
   for (const hit of oppHits) {
     const slot = hit.target.slot;
     const space = ctx.spaces[slot];
-    if (!space || hit.unread) continue;
+    if (!space) continue;
     const oppCond = condOf(snap, hit.target, hit.hpBefore);
     // Either changed in a way the app doesn't follow (Transform…): the damage says nothing of its set.
     if (myCond.odd || oppCond.odd) continue;
+    // Its box unread: no damage evidence, nor any from a pop-up not shown (it may not have been this one that was hit);
+    // one shown counts all the same (8 Dec: an Incineroar's Sitrus Berry, read on a hit whose box wasn't, kept at 61%).
+    const miss = hit.unread ? 1 : unshown;
+    const helmetMiss = hit.unread ? 1 : helmetUnshown;
     const mv = makeMove(gen, ev.move, {crit: hit.crit, hits: hitsOn(ev), targets: ev.targets, metronome, bp: powerFromHistory(gen, battle, ev.actor, ev.move, ev, hit.target)});
     // More than one hit (one the game rolls the count of and didn't say is at least two): no Focus Sash or Sturdy holds.
     const multi = mv.hits > 1;
@@ -561,13 +601,14 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       // Messages the defender's item would have produced (their absence is evidence too).
       let t = 1;
       const has = v.has;
+      const works = itemWorks(v, snap);
       const tr = hit.triggers;
       const landed = !hit.noEffect;
-      const berry = has && landed && berryApplies(v.item, m.type, m.eff);
-      // Narrated: a message said pins it; one not said proves nothing.
-      if (ev.narrated ? tr.includes('berry') && !berry : tr.includes('berry') !== berry) t = 0;
-      const wp = has && landed && v.item === 'Weakness Policy' && m.eff > 1 && !hit.fainted;
-      if (ev.narrated ? tr.includes('wp') && !wp : tr.includes('wp') !== wp) t = 0;
+      const berry = works && landed && !unnerve && berryApplies(v.item, m.type, m.eff);
+      // Shown, it pins it; not shown, it would have been, unread.
+      t *= shownOrNot(tr.includes('berry'), berry, miss);
+      const wp = works && landed && v.item === 'Weakness Policy' && m.eff > 1 && !hit.fainted;
+      t *= shownOrNot(tr.includes('wp'), wp, miss);
       if (tr.includes('sitrus') && !(has && v.item === 'Sitrus Berry')) t = 0;
       // "Hung on": a Focus Sash or Band, or Sturdy.
       if (tr.includes('sash') && !((has && (v.item === 'Focus Sash' || v.item === 'Focus Band')) || v.ability === 'Sturdy')) t = 0;
@@ -576,14 +617,14 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
         t *= announceLikelihood(hit.reaction, v.ability, has ? v.item : '', DROP_REACT, DROP_REACT_ITEMS);
       }
       if (contact && landed && oppHits.length === 1) {
-        const helmet = has && v.item === 'Rocky Helmet';
-        if (ev.narrated ? ev.actorTriggers.includes('helmet') && !helmet : ev.actorTriggers.includes('helmet') !== helmet) t = 0;
+        const helmet = works && v.item === 'Rocky Helmet' && !padded;
+        t *= shownOrNot(ev.actorTriggers.includes('helmet'), helmet, helmetMiss);
         // Contact that left my attacker with a status: Flame Body, Static, Poison Point, Effect Spore.
         if (ev.actorStatus) t *= CONTACT_PUNISH[v.ability]?.[ev.actorStatus] ?? 0;
       }
       trig[h] = t;
     }
-    if (!hit.beforeUnknown && !hit.pierced) out.push({slot, raw, kind: 'damage-taken', note: `${set.species}'s ${ev.move}`});
+    if (!hit.unread && !hit.beforeUnknown && !hit.pierced) out.push({slot, raw, kind: 'damage-taken', note: `${set.species}'s ${ev.move}`});
     if (trig.some(x => x !== 1)) out.push({slot, raw: trig, kind: 'trigger', note: 'item / ability messages'});
   }
   return out;
