@@ -43,8 +43,8 @@ export interface FormeSpace {
    * sheets pair them): its sums are `spreadP` and `itemP`. None: independent.
    */
   joint?: Float64Array;
-  /** 'head' from stats, 'tail' sampled from per-stat marginals, 'generic' template. */
-  spreadKind: ('head' | 'tail' | 'generic')[];
+  /** 'head' from stats, 'tail' sampled from per-stat marginals, 'generic' template, 'published' a published team's. */
+  spreadKind: ('head' | 'tail' | 'generic' | 'published')[];
   /** Per spread, stats of the battle forme. */
   stats: number[][];
   /** Per spread, stats before Mega Evolution. */
@@ -73,10 +73,14 @@ export interface SpaceExtras {
   moves: string[];
   /** Formes it was shown in: one the format's data doesn't list (a new Mega) is there all the same. */
   formes?: string[];
+  /** Spreads a published team gives it (stat points, from a paste): there, however rare in the data. */
+  spreads?: Spread[];
 }
 
 const TAIL_SAMPLES = 96;
 const GENERIC_MASS = 0.02;
+/** A published spread's own share, where the data's spreads haven't it: next to none (the published sets' lean gives it weight). */
+const PUBLISHED_MASS = 1e-4;
 const MIN_TAIL_MASS = 0.04;
 const MAX_ITEMS = 24;
 /** A terrain seed goes off in its terrain: what sets it, by ability or by move. */
@@ -280,12 +284,12 @@ function sampleTail(gen: Gen, sd: SpeciesStats, seed: string, count: number): Sp
   return out;
 }
 
-function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string) {
+function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string, published: Spread[] = []) {
   const spreads: Spread[] = [];
   const probs: number[] = [];
   const kinds: FormeSpace['spreadKind'] = [];
   const index = new Map<string, number>();
-  const add = (s: Spread, p: number, kind: 'head' | 'tail' | 'generic') => {
+  const add = (s: Spread, p: number, kind: FormeSpace['spreadKind'][number]) => {
     const key = `${s.nature}:${s.evs.join('/')}`;
     const at = index.get(key);
     if (at !== undefined) {
@@ -303,6 +307,7 @@ function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string) {
 
   if (!sd || !sd.spreads.length) {
     for (const s of generic) add(s, 1 / generic.length, 'generic');
+    for (const s of published) add(s, PUBLISHED_MASS, 'published');
     return {spreads, probs, kinds};
   }
   const covered = Math.min(sd.spreadsCovered, 1);
@@ -312,6 +317,7 @@ function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string) {
   const tail = sampleTail(gen, sd, seed, TAIL_SAMPLES);
   for (const s of tail) add(s, tailMass / tail.length, 'tail');
   for (const s of generic) add(s, GENERIC_MASS / generic.length, 'generic');
+  for (const s of published) add(s, PUBLISHED_MASS, 'published');
   return {spreads, probs, kinds};
 }
 
@@ -457,7 +463,7 @@ export function buildMonSpace(
     abilityList = abilitiesForTeam(fmt, name, teammates, abilityList);
     const [abilities, abilityP] = normalized(abilityList);
 
-    const {spreads, probs, kinds} = buildSpreads(gen, sd, `${fmt.id}:${name}`);
+    const {spreads, probs, kinds} = buildSpreads(gen, sd, `${fmt.id}:${name}`, extras.spreads);
     const stats = spreads.map(s => computeStats(gen, dex.name, s.nature, s.evs, fmt.level));
     const preStats = preMega ? spreads.map(s => computeStats(gen, preMega, s.nature, s.evs, fmt.level)) : undefined;
 

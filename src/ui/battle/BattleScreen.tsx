@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {STAT_LABELS, type Gen} from '../../data/dex';
 import type {FormatData} from '../../data/format';
+import type {Published} from '../../data/published';
 import {myPoolOf} from '../../engine/battle';
 import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
 import {maxHPOf, type StateCtx} from '../../engine/state';
@@ -28,6 +29,7 @@ import {BOOSTS, FieldNow, OrderStrip, STATUS_LABEL, turnsLeft, useViewMode} from
 import {headline, Intel} from './Intel';
 import {LeadsPanel, useLeads} from './Leads';
 import {MetBefore, useMetBefore} from './MetBefore';
+import {PublishedPanel, usePublished} from './Published';
 import {Matchups} from './Matchups';
 import {WatchFor} from './WatchFor';
 import {monLabel, oppSpecies} from './names';
@@ -441,12 +443,14 @@ export function BattleScreen({battleId}: {battleId: string}) {
   }, [turnKey]);
   // Battles before this one against the same six: their sets count (as likely the same again).
   const past = useMetBefore(battle);
-  const {result, switchIns, trickRoom, matrix, stale, failure} = useInference(fmt, battle, [...activeOpp, intelSlot], candidates.map(c => c.slot), whatIf, helping, past);
+  // Published teams of their six (tournament team lists, pastes): their sets count too (as likely theirs).
+  const published = usePublished(fmt, gen, battle);
+  const {result, switchIns, trickRoom, matrix, stale, failure} = useInference(fmt, battle, [...activeOpp, intelSlot], candidates.map(c => c.slot), whatIf, helping, past, published);
 
   if (!battle) return <div className="panel empty">{listed ? 'Loading battle…' : 'Battle not found.'}</div>;
   if (error) return <div className="panel empty bad">Couldn't load data: {error}</div>;
   if (!fmt || !gen) return <div className="panel empty">Loading ladder data…</div>;
-  return <Loaded {...{fmt, gen, battle, past, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping}}
+  return <Loaded {...{fmt, gen, battle, past, published, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping}}
     update={fn => updateBattle(battle.id, fn)}
     onDelete={() => {
       if (confirm('Delete this battle?')) {
@@ -456,8 +460,8 @@ export function BattleScreen({battleId}: {battleId: string}) {
     }} />;
 }
 
-function Loaded({fmt, gen, battle, past, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping, update, onDelete}: {
-  fmt: FormatData; gen: Gen; battle: Battle; past: Battle[]; result: InferResult | null; switchIns: SwitchIns | null; trickRoom: TrickRoomCounters | null; matrix: MatchupMatrix | null; candidates: Candidate[];
+function Loaded({fmt, gen, battle, past, published, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping, update, onDelete}: {
+  fmt: FormatData; gen: Gen; battle: Battle; past: Battle[]; published: Published; result: InferResult | null; switchIns: SwitchIns | null; trickRoom: TrickRoomCounters | null; matrix: MatchupMatrix | null; candidates: Candidate[];
   stale: boolean; failure: string | null;
   whatIf: WhatIf | null; setWhatIf(w: WhatIf | null): void;
   helping: Helping | null; setHelping(h: Helping | null): void;
@@ -618,6 +622,7 @@ function Loaded({fmt, gen, battle, past, result, switchIns, trickRoom, matrix, s
           ) : (
             <>
               <MetBefore gen={gen} past={past} />
+              <PublishedPanel published={published} />
               <LeadsPanel battle={battle} past={past} />
               <Matchups gen={gen} battle={battle} pool={myPoolOf(battle, fmt.bring)} matrix={matrix} />
             </>
@@ -625,6 +630,7 @@ function Loaded({fmt, gen, battle, past, result, switchIns, trickRoom, matrix, s
         ) : (
           <>
             {!sidesOut && <MetBefore gen={gen} past={past} />}
+            {!sidesOut && <PublishedPanel published={published} />}
             <LeadsPanel battle={battle} past={past} />
             <Matchups gen={gen} battle={battle} pool={myPoolOf(battle, fmt.bring)} matrix={matrix} />
             <Side gen={gen} battle={battle} result={result} ctx={ctx} side="opp" selected={actor}

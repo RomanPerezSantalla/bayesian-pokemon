@@ -1,6 +1,6 @@
 // Offline support: the app shell and data are cached so a battle can be tracked
 // with a flaky connection. Hashed build assets are cache-first; the page and data
-// files are network-first with a cached fallback. The official ladder data is left
+// files are network-first with a cached fallback. The official ladder data and published teams are left
 // alone: src/data/official.ts keeps its own copy of the latest snapshot (v1 kept
 // every day's snapshot here, forever; changing the name clears it).
 // v3: sprites are fetched without cookies (for a while the page was cross-origin
@@ -55,7 +55,8 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   const sameOrigin = url.origin === self.location.origin;
-  if (url.hostname === 'championsbattledata.com' || (sameOrigin && url.pathname.includes('/official/'))) return;
+  // Published teams too: src/data/published.ts keeps each six's (here they'd stand in for any other six's, offline).
+  if (url.hostname === 'championsbattledata.com' || (sameOrigin && /\/(?:official|teams)\//.test(url.pathname))) return;
   if (sameOrigin && url.pathname.includes('/assets/')) return event.respondWith(cacheFirst(request));
   if (url.hostname === 'play.pokemonshowdown.com') return event.respondWith(cacheFirst(request, true));
   if (sameOrigin) return event.respondWith(networkFirst(request));

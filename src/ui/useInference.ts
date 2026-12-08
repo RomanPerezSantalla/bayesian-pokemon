@@ -1,11 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import type {FormatData} from '../data/format';
+import {NO_PUBLISHED, type Published} from '../data/published';
 import type {Battle} from '../engine/types';
 import type {Helping, InferResult, MatchupMatrix, SwitchIns, TrickRoomCounters, WhatIf, WorkerRequest} from '../engine/worker';
 
 let worker: Worker | null = null;
 let sentFormat: FormatData | null = null;
 let sentPast: Battle[] | null = null;
+let sentPublished: Published | null = null;
 let nextId = 1;
 const NONE: Battle[] = [];
 /**
@@ -41,11 +43,12 @@ function getWorker() {
  * beside them (in the result, and with the switch-ins once those are done).
  * At team preview, the matchup matrix and Trick Room's counter after those (the last of each stays till another comes:
  * its `six` and `team` say which battle it's for).
- * `past`: the battles met before (useMetBefore), whose sets count.
+ * `past`: the battles met before (useMetBefore), whose sets count. `published`: published teams of its six
+ * (usePublished), whose sets count too.
  */
 export function useInference(
   fmt: FormatData | null, battle: Battle | undefined, focus: number[], bench: number[] = [], whatIf: WhatIf | null = null, helping: Helping | null = null,
-  past: Battle[] = NONE,
+  past: Battle[] = NONE, published: Published = NO_PUBLISHED,
 ) {
   const [result, setResult] = useState<InferResult | null>(null);
   const [switchIns, setSwitchIns] = useState<SwitchIns | null>(null);
@@ -104,13 +107,17 @@ export function useInference(
       w.postMessage({type: 'past', battles: past} satisfies WorkerRequest);
       sentPast = past;
     }
+    if (sentPublished !== published) {
+      w.postMessage({type: 'published', six: published.six, teams: published.teams} satisfies WorkerRequest);
+      sentPublished = published;
+    }
     const reqId = nextId++;
     latest.current = reqId;
     setBusy(true);
     w.postMessage({type: 'infer', reqId, battle, focus, bench, ...(whatIf ? {whatIf} : {}), ...(helping ? {helping} : {})} satisfies WorkerRequest);
     // Everything that matters is in `battle` (events, live state for matchups) and the focus, bench and what-if.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fmt, battle, key, past]);
+  }, [fmt, battle, key, past, published]);
 
   return {result, switchIns, trickRoom, matrix, busy, stale, failure};
 }

@@ -21,7 +21,8 @@ import {tidyOfficial, type OfficialSnapshot} from '../../src/data/official';
 import {makePokemon} from '../../src/engine/calc';
 import {hitState, mySpec} from '../../src/engine/likelihood';
 import {metBefore} from '../../src/engine/battle';
-import {computeBeliefs, type Beliefs} from '../../src/engine/posterior';
+import {looseKey, publishedFor, type PublishedTeam} from '../../src/data/published';
+import {computeBeliefs, PUBLISHED_SETS, type Beliefs} from '../../src/engine/posterior';
 import {myMoveInto, oppMoveInto, speedMatchups, speedProfile} from '../../src/engine/predict';
 import type {ActionEvent, Battle, MonRef, Snapshot} from '../../src/engine/types';
 import {unpackBattle, type PackedBattle} from '../../src/state/pack';
@@ -33,6 +34,14 @@ const OUT = process.env.OUT ?? '.cache/check';
 const SHEETS = process.env.SHEETS !== '0' && fs.existsSync('public/data/sheets-doubles.json');
 /** PAST=0: without the battles met before (each battle's earlier ones against the same six), to see what they change. */
 const PAST = process.env.PAST !== '0';
+/**
+ * TEAMS=0: without the published teams (scripts/build-teams.mjs's table), to see what they change. Each battle gets those
+ * public before it (PublishedTeam's at: a VGCPastes paste from the end of the day it was shared, a video's from its upload).
+ */
+const TEAMS_TABLE = '.cache/teams/table-Doubles.json';
+const TEAMS = process.env.TEAMS !== '0' && fs.existsSync(TEAMS_TABLE);
+/** TEAMS_WEIGHTS=0.8,0.5: other weights for pastes and for tournament lists (posterior.ts's PUBLISHED_SETS), to tune them. */
+if (process.env.TEAMS_WEIGHTS) [PUBLISHED_SETS.paste, PUBLISHED_SETS.list] = process.env.TEAMS_WEIGHTS.split(',').map(Number);
 /** Only these battles (ids, comma-separated), for a quick look. */
 const ONLY = process.env.ONLY?.split(',').filter(Boolean);
 
@@ -135,6 +144,11 @@ it('board', () => {
   let checked = 0;
   /** Battles with one met before. */
   let rematches = 0;
+  /** Battles against a published six. */
+  const againstPublished: string[] = [];
+  /** Those with a paste among them. */
+  const pasted: string[] = [];
+  const teamsTable: Record<string, PublishedTeam[]> = TEAMS ? json<{teams: Record<string, PublishedTeam[]>}>(TEAMS_TABLE).teams : {};
   let skipped = 0;
   const t0 = performance.now();
 
@@ -157,6 +171,10 @@ it('board', () => {
     checked++;
     days.set(b.id, day);
     const gen = getGen(fmt.gen);
+    const published = publishedFor(fmt, b.oppPreview, (teamsTable[looseKey(gen, b.oppPreview)] ?? [])
+      .filter(t => t.at < b.created));
+    if (published.length) againstPublished.push(b.id);
+    if (published.some(t => t.source === 'paste')) pasted.push(b.id);
     const turns = [...new Set(actions.map(e => e.turn))].sort((x, y) => x - y);
     const theirName = (slot: number) => b.oppPreview[slot];
     const yourName = (slot: number) => b.myTeam[slot]?.species ?? '?';
@@ -187,7 +205,7 @@ it('board', () => {
       });
     };
 
-    let start = computeBeliefs(fmt, {...b, events: b.events.filter(e => e.turn < turns[0])}, past);
+    let start = computeBeliefs(fmt, {...b, events: b.events.filter(e => e.turn < turns[0])}, past, published);
     for (const [k, turn] of turns.entries()) {
       const inTurn = actions.filter(e => e.turn === turn);
       const megas = b.events.flatMap(e => (e.turn === turn && e.kind === 'reveal' && e.what === 'forme' && !e.negate && /-Mega/.test(e.value) ? [e.mon] : []));
@@ -257,7 +275,7 @@ it('board', () => {
         }
       }
 
-      const next = k + 1 < turns.length ? computeBeliefs(fmt, {...b, events: b.events.filter(e => e.turn < turns[k + 1])}, past) : computeBeliefs(fmt, b, past);
+      const next = k + 1 < turns.length ? computeBeliefs(fmt, {...b, events: b.events.filter(e => e.turn < turns[k + 1])}, past, published) : computeBeliefs(fmt, b, past, published);
       scoreReveals(turn, start, next);
       start = next;
     }
@@ -271,6 +289,7 @@ it('board', () => {
   const at = (battle: string) => `${battle} (${days.get(battle)?.slice(5) ?? '?'})`;
   say(`# The board against ${checked} battles (${skipped} left out: no in-game data for their day, or nothing logged)${SHEETS ? '' : ', without the team sheets'}`);
   say(PAST ? `${rematches} of them against a six met before (its sets then counted).` : 'Without the battles met before.');
+  say(TEAMS ? `${againstPublished.length} of them against a six published before (its sets counted).` : 'Without the published teams.');
   say();
 
   // KO calls.
@@ -364,7 +383,7 @@ it('board', () => {
 
   fs.mkdirSync(OUT, {recursive: true});
   fs.writeFileSync(path.join(OUT, 'board.md'), lines.join('\n'));
-  fs.writeFileSync(path.join(OUT, 'board.json'), JSON.stringify({damage, order, reveals, conflicts}));
+  fs.writeFileSync(path.join(OUT, 'board.json'), JSON.stringify({damage, order, reveals, conflicts, published: againstPublished, pasted}));
   const summary = lines.filter(l => l.startsWith('#') || l.startsWith('|')).slice(0, 40);
   console.log(summary.join('\n'));
   console.log(`\nwritten to ${OUT}/board.md`);

@@ -7,8 +7,9 @@
  * one Pokémon at a time: given up as soon as a newer battle comes in.
  */
 import type {FormatData} from '../data/format';
+import type {PublishedTeam} from '../data/published';
 import {getGen, isDamagingMove, toID} from '../data/dex';
-import {helpingHandThisTurn, metBefore, myBenchOf} from './battle';
+import {helpingHandThisTurn, metBefore, myBenchOf, sixKey} from './battle';
 import {comboMemo, counterSetter, settersOf, type ComboMemo, type PairPlans} from './combo';
 import {stateCtx} from './ctx';
 import {matchupCell, matrixMemo, type MatrixCell, type MatrixMemo} from './matrix';
@@ -21,7 +22,7 @@ import {
 import {entryEffect, myAbilityNow} from './state';
 import type {Battle, Snapshot} from './types';
 
-export type MonSummary = Omit<MonBelief, 'space' | 'post' | 'prior' | 'then'> & {formeNames: string[]};
+export type MonSummary = Omit<MonBelief, 'space' | 'post' | 'prior' | 'then' | 'pub'> & {formeNames: string[]};
 
 /** One move's hit: `slot` is the other Pokémon (yours for your hits, theirs for theirs, as each list says). */
 export interface Hit {
@@ -134,6 +135,8 @@ export type WorkerRequest =
   | {type: 'format'; fmt: FormatData}
   /** Earlier battles against the six of the battle on screen: its sets then count (see metBefore). */
   | {type: 'past'; battles: Battle[]}
+  /** Published teams of a six (`six`: its names, sorted, joined by '|'): their sets count (see publishedFor). */
+  | {type: 'published'; six: string; teams: PublishedTeam[]}
   /**
    * `focus`: theirs to give matchups for; `bench`: theirs to give switch-ins for (yours on the bench always);
    * `whatIf`: the matchups as that turn would be (the beliefs are the battle's own).
@@ -164,6 +167,12 @@ let pastBattles: Battle[] = [];
 const pastFor = (battle: Battle) => metBefore(battle, pastBattles, b => b.oppPreview, b => b.events.length > 0);
 /** Them, for a cache's key. */
 const pastKey = (battle: Battle) => pastFor(battle).map(b => `${b.id}@${b.updated}`);
+/** The published teams of a six, as last sent, and how many times they were (for a cache's key). */
+let published: {six: string; teams: PublishedTeam[]} = {six: '', teams: []};
+let publishedSent = 0;
+/** Those of this battle's six. */
+const publishedOf = (battle: Battle) => (published.six === sixKey(battle.oppPreview) ? published.teams : []);
+const publishedKey = (battle: Battle) => (publishedOf(battle).length ? publishedSent : 0);
 /** The Helping Hand the request being worked on counts (its switch-ins too: an older request's stop before a newer one). */
 let helping: Helping = {};
 
@@ -355,7 +364,7 @@ function trickRoomWork(battle: Battle, beliefs: (MonBelief | null)[], reqId: num
     trickRoomDone?.memos.clear();
     return [];
   }
-  const key = JSON.stringify([f.id, battle.oppPreview, battle.oppSheet ?? null, battle.myTeam, battle.megaPlan ?? null, pastKey(battle)]);
+  const key = JSON.stringify([f.id, battle.oppPreview, battle.oppSheet ?? null, battle.myTeam, battle.megaPlan ?? null, pastKey(battle), publishedKey(battle)]);
   if (trickRoomDone?.key !== key) trickRoomDone = {key, plans: new Map(), memos: new Map()};
   const done = trickRoomDone;
   const gen = getGen(f.gen);
@@ -411,7 +420,7 @@ function matrixWork(battle: Battle, beliefs: (MonBelief | null)[], reqId: number
     if (matrixDone) matrixDone.memo = matrixMemo();
     return [];
   }
-  const key = JSON.stringify([f.id, battle.oppPreview, battle.oppSheet ?? null, battle.myTeam, battle.megaPlan ?? null, pastKey(battle)]);
+  const key = JSON.stringify([f.id, battle.oppPreview, battle.oppSheet ?? null, battle.myTeam, battle.megaPlan ?? null, pastKey(battle), publishedKey(battle)]);
   if (matrixDone?.key !== key) matrixDone = {key, cells: new Map(), memo: matrixMemo()};
   const done = matrixDone;
   const gen = getGen(f.gen);
@@ -462,6 +471,11 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     pastBattles = msg.battles;
     return;
   }
+  if (msg.type === 'published') {
+    published = {six: msg.six, teams: msg.teams};
+    publishedSent++;
+    return;
+  }
   if (!fmt) return;
   latest = msg.reqId;
   // The board's switch, where it was tapped (null: not counted, even one logged); else one logged this turn.
@@ -474,7 +488,7 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
   // The what-if's turn, where there is one: the beliefs are the battle's, the matchups that turn's.
   let turn: (WhatIf & {live: Snapshot; order: AnySwitch[]}) | null = null;
   try {
-    res = computeBeliefs(fmt, msg.battle, pastFor(msg.battle));
+    res = computeBeliefs(fmt, msg.battle, pastFor(msg.battle), publishedOf(msg.battle));
     turn = msg.whatIf ? whatIfTurn(msg.battle, msg.whatIf, res.mons) : null;
     const asked = turn ? {...msg.battle, live: turn.live} : msg.battle;
     const idle = turn ? turn.switches.map(x => x.in) : [];
@@ -490,7 +504,7 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     }
     const mons = res.mons.map(m => {
       if (!m) return null;
-      const {space, post: _p, prior: _q, then: _t, ...rest} = m;
+      const {space, post: _p, prior: _q, then: _t, pub: _u, ...rest} = m;
       return {...rest, formeNames: space.formes.map(f => f.species)};
     });
     const out: InferResult = {

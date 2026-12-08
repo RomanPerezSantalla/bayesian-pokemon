@@ -761,6 +761,14 @@ calc release has it.
   (Vivillon's patterns, Maushold-Four) count as their regular one, and Meowstic-F stays apart from Meowstic. The
   order of their six isn't used, though on Showdown it gives leads away (the first two led 10% of the time against
   7%, as teams are listed leads first): the game's order may not do the same.
+- Published teams: from `node scripts/build-teams.mjs`, which the local servers (`npm run dev`, `preview`, `phone`)
+  run in the background as they start and every six hours while they run, into `.cache/teams/` (not in this repo):
+  VGCPastes' Champions M-D sheet and the pokepast.es pastes it links (stat points included; most have a Replica code,
+  which copies a team exactly), the team lists of Limitless' online tournaments (no stat points), and the pastes that
+  five YouTube channels' team videos link (CybertronVGC, TheBattleRoom, Len VGC, Justin Tang, SaroxGames; their RSS
+  feeds, no key). At team preview the app asks the server for their six (`/teams/Doubles.json`); a published team of
+  exactly that six counts its sets as likely theirs: 70% a paste's, 40% the lists' (posterior.ts's `PUBLISHED_SETS`,
+  tuned with `npm run check:board` and `TEAMS_WEIGHTS`). A static host has no `/teams/`: the app goes without there.
 - Official ladder data: live, not stored in this repo (through `/official/` on Cloudflare Pages; locally, the
   copy kept in `.cache/official/`).
 

@@ -7,11 +7,12 @@ import type {FormatData, FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import type {OfficialEntry, OfficialSnapshot} from '../data/official';
 import {parseTeam} from '../data/paste';
+import type {PublishedSet, PublishedTeam} from '../data/published';
 import {createBattle, emptyField, uid} from './battle';
 import {damageDistribution, fractionalPriority, makeField, makeMove, makePokemon, runCalc} from './calc';
 import {displayPct, mySpec, orderConsistency} from './likelihood';
 import {buildMoveModel, inclusion, itemFactors, movesLogLik} from './moveset';
-import {computeBeliefs, SAME_SETS, type DistEntry} from './posterior';
+import {computeBeliefs, PUBLISHED_SETS, publishedWeight, SAME_SETS, type DistEntry} from './posterior';
 import {predictionSnapshot} from './predict';
 import {applyAction, applyCheck, applyEndTurn, applySwitch, type StateCtx} from './state';
 import type {ActionEvent, Battle, CheckEvent, MonRef, RevealEvent, SideID} from './types';
@@ -264,6 +265,84 @@ describe('met before: an earlier battle against the same six (8 Dec)', () => {
     const now = battleVs(['Incineroar', 'Garchomp']);
     const was = computeBeliefs(fmt, now).mons[0]!.abilities;
     computeBeliefs(fmt, now, [then()]).mons[0]!.abilities.forEach((x, i) => expect(x.p).toBeCloseTo(was[i].p, 9));
+  });
+});
+
+describe('published teams of their six (8 Dec)', () => {
+  // A made-up team: its Kingambit with a Focus Sash (a tenth of them in the data) and stat points nobody else gives it.
+  const SP = [10, 32, 4, 0, 0, 20];
+  const team = (source: PublishedTeam['source'], kingambit: Partial<PublishedSet> = {}): PublishedTeam => ({
+    source, at: 0, n: 1,
+    sets: [
+      {species: 'Kingambit', item: 'Focus Sash', ability: 'Defiant', nature: 'Adamant', ...(source === 'paste' ? {sp: SP} : {}),
+        moves: ['Kowtow Cleave', 'Sucker Punch', 'Iron Head', 'Swords Dance'], ...kingambit},
+      {species: 'Charizard', item: 'Charizardite X', ability: 'Blaze', nature: 'Jolly', moves: ['Flare Blitz', 'Dragon Claw', 'Dragon Dance', 'Protect']},
+    ],
+  });
+  const vs = () => battleVs(['Charizard', 'Kingambit']);
+  const kingambit = (b: Battle, published: PublishedTeam[] = []) => computeBeliefs(fmt, b, [], published).mons[1]!;
+  const used = (b: Battle, move: string) => {
+    b.events.push(action(b, 1, opp(1), move));
+    return b;
+  };
+
+  it('a paste\'s set is as likely as a paste is (PUBLISHED_SETS), not known', () => {
+    const w = PUBLISHED_SETS.paste;
+    const plain = kingambit(vs());
+    const g = kingambit(vs(), [team('paste')]);
+    expect(Math.abs(p(g.items, 'Focus Sash') - (w + (1 - w) * p(plain.items, 'Focus Sash')))).toBeLessThan(0.02);
+    expect(find(g.items, 'Focus Sash')?.certain).toBeFalsy();
+    // Its stat points, which the data never gives it, and its moves.
+    const spread = g.spreads.find(s => s.nature === 'Adamant' && s.evs.join() === SP.join());
+    expect(spread?.p ?? 0).toBeGreaterThan(w - 0.02);
+    expect(plain.spreads.some(s => s.evs.join() === SP.join())).toBe(false);
+    expect(g.moves.find(m => m.name === 'Swords Dance')!.p).toBeGreaterThan(w);
+    expect(plain.moves.find(m => m.name === 'Swords Dance')!.p).toBeLessThan(w);
+  });
+
+  it('a Mega Stone in its set is that Mega, as likely', () => {
+    const w = PUBLISHED_SETS.paste;
+    const plain = computeBeliefs(fmt, vs()).mons[0]!;
+    const g = computeBeliefs(fmt, vs(), [], [team('paste')]).mons[0]!;
+    expect(Math.abs(p(g.formes, 'Charizard-Mega-X') - (w + (1 - w) * p(plain.formes, 'Charizard-Mega-X')))).toBeLessThan(0.02);
+  });
+
+  it('tournament lists count for less than a paste, and with both, the lists after the paste', () => {
+    expect(PUBLISHED_SETS.list).toBeLessThan(PUBLISHED_SETS.paste);
+    const both = publishedWeight({paste: true, list: true});
+    expect(both.paste).toBe(PUBLISHED_SETS.paste);
+    expect(both.list).toBeCloseTo((1 - PUBLISHED_SETS.paste) * PUBLISHED_SETS.list, 12);
+    const w = PUBLISHED_SETS.list;
+    const plain = kingambit(vs());
+    const g = kingambit(vs(), [team('list')]);
+    expect(Math.abs(p(g.items, 'Focus Sash') - (w + (1 - w) * p(plain.items, 'Focus Sash')))).toBeLessThan(0.02);
+  });
+
+  it('a move of its set makes that set likelier; one it hasn\'t rules it out', () => {
+    const before = p(kingambit(vs(), [team('paste')]).items, 'Focus Sash');
+    const iron = kingambit(used(vs(), 'Iron Head'), [team('paste')]);
+    expect(p(iron.items, 'Focus Sash')).toBeGreaterThan(before + 0.03);
+    expect(iron.moves.find(m => m.name === 'Swords Dance')!.p).toBeGreaterThan(before);
+    // Low Kick isn't in it: as if nothing were published.
+    const plain = kingambit(used(vs(), 'Low Kick'));
+    const kick = kingambit(used(vs(), 'Low Kick'), [team('paste')]);
+    expect(Math.abs(p(kick.items, 'Focus Sash') - p(plain.items, 'Focus Sash'))).toBeLessThan(0.005);
+    expect(Math.abs(kick.moves.find(m => m.name === 'Swords Dance')!.p - plain.moves.find(m => m.name === 'Swords Dance')!.p)).toBeLessThan(0.005);
+  });
+
+  it('what it shows now wins, with nothing set aside', () => {
+    const b = vs();
+    b.events.push({kind: 'reveal', id: uid(), turn: 1, mon: opp(1), what: 'item', value: 'Black Glasses', negate: false});
+    const res = computeBeliefs(fmt, b, [], [team('paste')]);
+    expect(p(res.mons[1]!.items, 'Black Glasses')).toBe(1);
+    expect(res.notes.filter(n => n.kind === 'conflict')).toEqual([]);
+  });
+
+  it('a set for another of theirs changes nothing of this one (but for Item Clause)', () => {
+    const other = team('paste');
+    other.sets = other.sets.filter(s => s.species !== 'Kingambit');
+    const was = kingambit(vs()).abilities;
+    kingambit(vs(), [other]).abilities.forEach((x, i) => expect(x.p).toBeCloseTo(was[i].p, 9));
   });
 });
 

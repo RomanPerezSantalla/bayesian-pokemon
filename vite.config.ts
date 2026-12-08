@@ -1,7 +1,7 @@
-import {execSync} from 'node:child_process';
+import {execSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type {Connect, Plugin} from 'vite';
+import type {Connect, Logger, Plugin} from 'vite';
 import {defineConfig} from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
@@ -106,6 +106,82 @@ function officialData(): Plugin {
   };
 }
 
+/**
+ * Published teams (scripts/build-teams.mjs's table): /teams/Doubles.json?six=<looseKey> answers with a six's, as the
+ * table on disk has them (src/data/published.ts asks at team preview). The table is fetched again in the background, as
+ * the server starts if it's older than REFRESH_EVERY, else as soon as it is (checked hourly): the first battle may get
+ * the last run's teams. TEAMS_REFRESH=0 leaves it as it is; tests never fetch.
+ */
+function publishedTeams(): Plugin {
+  const REFRESH_EVERY = 6 * 3_600_000;
+  const table = path.resolve('.cache/teams/table-Doubles.json');
+  let kept: {mtime: number; built: number; fetched: number; teams: Record<string, unknown[]>} | null = null;
+  const read = () => {
+    try {
+      const mtime = fs.statSync(table).mtimeMs;
+      if (kept?.mtime !== mtime) {
+        const t = JSON.parse(fs.readFileSync(table, 'utf8'));
+        kept = {mtime, built: t.built ?? 0, fetched: t.fetched ?? 0, teams: t.teams ?? {}};
+      }
+    } catch {
+      // None yet: no teams.
+    }
+    return kept;
+  };
+  const serve: Connect.NextHandleFunction = (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const six = url.searchParams.get('six') ?? '';
+    if (url.pathname !== '/Doubles.json' || !/^[a-z0-9]+(?:-[a-z0-9]+){5}$/.test(six)) {
+      res.statusCode = 404;
+      res.end('Not found');
+      return;
+    }
+    const t = read();
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(JSON.stringify({built: t?.built ?? 0, teams: t?.teams[six] ?? []}));
+  };
+  let running = false;
+  let timer: NodeJS.Timeout | undefined;
+  const refresh = (logger: Logger) => {
+    if (running || Date.now() - (read()?.fetched ?? 0) < REFRESH_EVERY) return;
+    running = true;
+    const child = spawn(process.execPath, [path.resolve('scripts/build-teams.mjs')], {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+    const out: string[] = [];
+    const keep = (b: Buffer) => out.push(...b.toString().split('\n').map(l => l.trim()).filter(Boolean));
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.on('error', e => {
+      running = false;
+      logger.warn(`published teams: couldn't fetch (${e.message})`, {timestamp: true});
+    });
+    child.on('close', code => {
+      running = false;
+      const said = out.find(l => l.startsWith('table:')) ?? out.at(-1) ?? '';
+      if (code === 0) logger.info(`published teams: ${said}`, {timestamp: true});
+      else logger.warn(`published teams: fetch incomplete, tried again within the hour (${out.filter(l => /failed|HTTP/.test(l)).slice(0, 2).join('; ') || said})`, {timestamp: true});
+    });
+  };
+  const start = (logger: Logger) => {
+    if (process.env.VITEST || process.env.TEAMS_REFRESH === '0' || timer) return;
+    refresh(logger);
+    timer = setInterval(() => refresh(logger), 3_600_000);
+    timer.unref();
+  };
+  return {
+    name: 'published-teams',
+    configureServer: server => {
+      server.middlewares.use('/teams', serve);
+      start(server.config.logger);
+    },
+    configurePreviewServer: server => {
+      server.middlewares.use('/teams', serve);
+      start(server.config.logger);
+    },
+  };
+}
+
 /** The reading worker hands ONNX Runtime its WebAssembly from /ocr/, so the copy its bundle points at (14 MB) isn't built in. */
 function ortWasmServed(): Plugin {
   return {
@@ -121,7 +197,7 @@ function ortWasmServed(): Plugin {
 // `base: './'` keeps the build relocatable (any static host, any path).
 export default defineConfig({
   base: './',
-  plugins: [react(), linkPreview(), ocrFiles(), officialData()],
+  plugins: [react(), linkPreview(), ocrFiles(), officialData(), publishedTeams()],
   // __TEST_LOG__ is turned on only by `npm run phone` (scripts/phone.mjs).
   define: {__APP_BUILD__: JSON.stringify(buildId()), __TEST_LOG__: 'false'},
   // Lets a Cloudflare quick tunnel reach the dev server (HTTPS on a phone).

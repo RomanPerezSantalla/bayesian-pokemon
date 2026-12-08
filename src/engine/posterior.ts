@@ -5,14 +5,15 @@
  * every change (so editing or deleting an old event just works), with the
  * expensive per-event likelihoods cached.
  */
-import {STAT_IDS, getGen, move as dexMove, toID, type StatID} from '../data/dex';
+import {STAT_IDS, getGen, move as dexMove, toID, type Gen, type StatID} from '../data/dex';
 import type {FormatData} from '../data/format';
+import {previewOf, type PublishedSet, type PublishedTeam} from '../data/published';
 import {hashString} from './rng';
 import {
   actionLikelihoods, defaultCondition, enduring, oppOrderKey, orderConsistency, turnOrderLikelihoods, usesInARow, type Ctx, type OppPair,
   type SlotLikelihood,
 } from './likelihood';
-import {indexOfMove, isChoiceItem, isPseudoMove, itemFactors, movesLogLik, predictMoves} from './moveset';
+import {indexOfMove, isChoiceItem, isPseudoMove, itemFactors, movesLogLik, predictMoves, type MoveModel} from './moveset';
 import {powerFromHistory} from './power';
 import {NO_ITEM, OTHER_ITEM, buildMonSpace, type MonSpace} from './prior';
 import {TERRAIN_ABILITY, WEATHER_ABILITY} from './state';
@@ -106,6 +107,8 @@ export interface MonBelief {
   megaAbilityOf: Record<string, string>;
   /** Met before: the moves it showed then, and per hypothesis the share of belief that's "the same sets as then". */
   then?: {moves: string[]; same: Float64Array};
+  /** Published: its sets as published, and per set the hypotheses it fits with the share of each that's "that set". */
+  pub?: PublishedShare;
 }
 
 export interface Beliefs {
@@ -426,10 +429,21 @@ function spreadBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array)
 
 /**
  * `then`: an earlier game's moves (against the same six), and per hypothesis the share of its belief that's "the same
- * sets as then": there, those moves count as seen.
+ * sets as then": there, those moves count as seen. `pub`: its published sets, and where each is its set, its moves.
  */
-function moveBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array, facts: Facts, then?: {moves: string[]; same: Float64Array}): MoveBelief[] {
+function moveBeliefs(
+  space: MonSpace, post: Float64Array, prior: Float64Array, facts: Facts, then?: {moves: string[]; same: Float64Array}, pub?: PublishedShare,
+): MoveBelief[] {
   const acc = new Map<string, [number, number]>();
+  // Each published set's share of each forme and item's belief.
+  const group = (h: number) => space.f[h] * 4096 + space.i[h];
+  const pubIn = pub?.sets.map((_, k) => {
+    const m = new Map<number, number>();
+    const hs = pub.hs[k];
+    const rs = pub.rs[k];
+    for (let x = 0; x < hs.length; x++) m.set(group(hs[x]), (m.get(group(hs[x])) ?? 0) + post[hs[x]] * rs[x]);
+    return m;
+  }) ?? [];
   space.formes.forEach((forme, fi) => {
     const model = forme.moves;
     const revealed = facts.moves.map(m => indexOfMove(model, m)).filter(i => i >= 0);
@@ -452,10 +466,17 @@ function moveBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array, f
       const pp = predictMoves(model, revealed, absent, factor);
       const ps = wSame > 0 && before.length > revealed.length && before.length <= model.k ? predictMoves(model, before, notBefore, factor) : pp;
       const pr = predictMoves(model, [], [], factor);
+      // Where a published set is its set, that set's moves (no more of it than met before leaves).
+      const wk = pubIn.map(m => m.get(fi * 4096 + ii) ?? 0);
+      const wAll = wk.reduce((a, b) => a + b, 0);
+      const scale = wAll > Math.max(0, wPost - wSame) ? Math.max(0, wPost - wSame) / wAll : 1;
+      const pk = pub && wAll > 0 ? pub.sets.map((s, k) => (wk[k] > 0 ? setMoves(model, s.moves, revealed, absent, factor) : null)) : [];
       model.names.forEach((name, m) => {
         if (isPseudoMove(name)) return;
         const cur = acc.get(name) ?? [0, 0];
-        cur[0] += (wPost - wSame) * pp[m] + wSame * ps[m];
+        let fromPub = 0;
+        for (let k = 0; k < pk.length; k++) fromPub += pk[k] ? wk[k] * scale * pk[k]![m] : 0;
+        cur[0] += (wPost - wSame - wAll * scale) * pp[m] + wSame * ps[m] + fromPub;
         cur[1] += wPrior * pr[m];
         acc.set(name, cur);
       });
@@ -631,10 +652,152 @@ function pastEvidence(fmt: FormatData, gen: Ctx['gen'], battle: Battle, spaces: 
 export const SAME_SETS = 0.8;
 
 /**
- * `past`: earlier battles against the same six (see metBefore): what they showed then counts, as likely the same again
- * (SAME_SETS), never as certain.
+ * How likely their set is one published for it, their six being that team's (in any order), by where it was published:
+ * a paste (VGCPastes, most with a Replica code, which copies a team exactly, stat points and all), or tournament team
+ * lists (other players' teams of that six: the same kind of team, with their own items and alignments more often).
+ * With both, a paste's first, then the lists'. See publishedWeight. Tuned on the 16 of 94 battles checked (8 Dec) whose
+ * six was published before them, 8 with a paste (npm run check:board, TEAMS_WEIGHTS): the items, abilities and moves
+ * they showed and their move orders were about as unsurprising anywhere from 0.5 to 0.8 for a paste (32.3 nats in all
+ * without them, 23.8 with), the KO calls better (Brier 0.0155, 0.0127), the damage read in range about as often (83 and
+ * 82 of 90) in ranges a tenth narrower. Lists alone: other players' teams of the six, whose items differ more.
  */
-export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] = []): Beliefs {
+export const PUBLISHED_SETS = {paste: 0.7, list: 0.4};
+
+/** How likely their sets are a paste's, and the lists', where there are those. */
+export function publishedWeight(has: {paste: boolean; list: boolean}): {paste: number; list: number} {
+  const paste = has.paste ? PUBLISHED_SETS.paste : 0;
+  return {paste, list: has.list ? (1 - paste) * PUBLISHED_SETS.list : 0};
+}
+
+/** A set published for one of theirs, as many times as it was (by tournament players, or pastes). */
+interface PubSet {
+  set: PublishedSet;
+  source: PublishedTeam['source'];
+  w: number;
+}
+
+/** Per published set of one of theirs: the hypotheses it fits, and the share of each one's belief that's "that set". */
+export interface PublishedShare {
+  sets: PublishedSet[];
+  hs: Int32Array[];
+  rs: Float64Array[];
+}
+
+/** The sets published for one of theirs (its preview name), each as many times as it was. */
+function publishedSetsOf(fmt: FormatData, preview: string, teams: readonly PublishedTeam[]): PubSet[] {
+  const out = new Map<string, PubSet>();
+  for (const t of teams) {
+    for (const s of t.sets) {
+      if (previewOf(fmt, s.species) !== preview) continue;
+      const key = JSON.stringify([t.source, toID(s.species), toID(s.item ?? ''), toID(s.ability ?? ''), s.nature ?? '', s.sp ?? [], s.moves.map(toID).sort()]);
+      const cur = out.get(key);
+      if (cur) cur.w += t.n;
+      else out.set(key, {set: s, source: t.source, w: t.n});
+    }
+  }
+  return [...out.values()];
+}
+
+/** The Mega forme a set's Mega Stone makes of it, if it holds one. */
+function megaOf(gen: Gen, set: PublishedSet): string | undefined {
+  const stone = gen.items.get(toID(set.item ?? ''))?.megaStone as Readonly<Record<string, string>> | undefined;
+  return stone ? stone[set.species] ?? Object.values(stone)[0] : undefined;
+}
+
+/**
+ * Its published sets as likely its set (publishedWeight), the rest as the data has it: per hypothesis, the factor its
+ * prior is multiplied by. A set fits the hypotheses of its forme (its Mega Stone's Mega), item, ability, alignment and
+ * stat points; where none does (an ability the format doesn't allow it), it's taken with less of it, down to its forme.
+ * The moves it has shown count for each set as they do for the data (gatherEvidence): a move of its set's makes that
+ * set likelier, one it doesn't have rules it out.
+ */
+function publishedLean(gen: Gen, space: MonSpace, prior: Float64Array, sets: PubSet[], f: Facts): {factor: Float64Array; share: PublishedShare} | null {
+  // Per forme and item: the moves seen as likely as the data has them (as gatherEvidence weighs them), and per set.
+  const seen = f.moves.length > 0 || f.notMoves.length > 0;
+  const R = space.formes.map(F => f.moves.map(m => indexOfMove(F.moves, m)).filter(i => i >= 0));
+  const N = space.formes.map(F => f.notMoves.map(m => indexOfMove(F.moves, m)).filter(i => i >= 0));
+  const factors = space.formes.map(F => F.items.map(item => itemFactors(F.moves, item)));
+  const dataLL = space.formes.map((F, fi) => factors[fi].map(fac => (seen ? movesLogLik(F.moves, R[fi], N[fi], fac) : 0)));
+  const setLL = (moves: string[]) => space.formes.map((F, fi) => {
+    const known = [...new Set(moves.map(m => indexOfMove(F.moves, m)).filter(i => i >= 0))];
+    const all = [...new Set([...known, ...R[fi]])];
+    if (all.length > F.moves.k || N[fi].some(i => known.includes(i))) return factors[fi].map(() => -Infinity);
+    if (!seen) return factors[fi].map(() => 0);
+    // P(what it showed | its set's moves are among its four).
+    return factors[fi].map(fac => movesLogLik(F.moves, all, N[fi], fac) - movesLogLik(F.moves, known, [], fac));
+  });
+  const fits: {k: number; hs: number[]; z: number; ll: number[][]}[] = [];
+  sets.forEach(({set}, k) => {
+    const mega = megaOf(gen, set);
+    const named = space.formes.some(F => !F.preMega && toID(F.species) === toID(set.species));
+    const formeOk = space.formes.map(F => (mega ? toID(F.species) === toID(mega) : !F.preMega && (!named || toID(F.species) === toID(set.species))));
+    // Looser each time round: without its stat points, then its alignment, its ability, its item.
+    for (let loose = 0; loose <= 4; loose++) {
+      const hs: number[] = [];
+      let z = 0;
+      for (let h = 0; h < space.n; h++) {
+        if (!formeOk[space.f[h]] || !(prior[h] > 0)) continue;
+        const F = space.formes[space.f[h]];
+        const sp = F.spreads[space.s[h]];
+        if (loose < 1 && set.sp && !set.sp.every((v, i) => v === sp.evs[i])) continue;
+        if (loose < 2 && set.nature && sp.nature !== set.nature) continue;
+        if (loose < 3 && set.ability && toID(F.abilities[space.a[h]]) !== toID(set.ability)) continue;
+        if (loose < 4 && set.item && toID(F.items[space.i[h]]) !== toID(set.item)) continue;
+        hs.push(h);
+        z += prior[h];
+      }
+      if (z > 0) {
+        fits.push({k, hs, z, ll: setLL(set.moves)});
+        break;
+      }
+    }
+  });
+  const total = {paste: 0, list: 0};
+  for (const x of fits) total[sets[x.k].source] += sets[x.k].w;
+  if (!(total.paste + total.list > 0)) return null;
+  const weight = publishedWeight({paste: total.paste > 0, list: total.list > 0});
+  const c = (x: (typeof fits)[number]) => (weight[sets[x.k].source] * sets[x.k].w) / total[sets[x.k].source] / x.z;
+  // Its published sets' belief over the hypotheses against the prior's, Σ_k ω_k [h fits k] / Z_k, each set's times how
+  // much likelier it makes the moves seen than the data does (whose likelihood gatherEvidence adds).
+  const lik = (x: (typeof fits)[number], h: number) => {
+    const set = x.ll[space.f[h]][space.i[h]];
+    const data = dataLL[space.f[h]][space.i[h]];
+    return set > -Infinity && data > -Infinity ? Math.exp(set - data) : 0;
+  };
+  const factor = new Float64Array(space.n).fill(1 - weight.paste - weight.list);
+  for (const x of fits) {
+    const cx = c(x);
+    for (const h of x.hs) factor[h] += cx * lik(x, h);
+  }
+  const share: PublishedShare = {sets: [], hs: [], rs: []};
+  for (const x of fits) {
+    const cx = c(x);
+    const hs = x.hs.filter(h => lik(x, h) > 0);
+    if (!hs.length) continue;
+    share.sets.push(sets[x.k].set);
+    share.hs.push(Int32Array.from(hs));
+    share.rs.push(Float64Array.from(hs, h => (cx * lik(x, h)) / factor[h]));
+  }
+  return {factor, share};
+}
+
+/** A published set's moves as a forme's move model has them: its four, else the rest as likely as the data says. */
+function setMoves(model: MoveModel, moves: string[], revealed: number[], absent: number[], factor: Float64Array): Float64Array {
+  const known = [...new Set([...revealed, ...moves.map(m => indexOfMove(model, m)).filter(i => i >= 0)])];
+  if (known.length >= model.k) {
+    const out = new Float64Array(model.names.length);
+    for (const i of known) out[i] = 1;
+    return out;
+  }
+  return predictMoves(model, known, absent.filter(i => !known.includes(i)), factor);
+}
+
+/**
+ * `past`: earlier battles against the same six (see metBefore): what they showed then counts, as likely the same again
+ * (SAME_SETS), never as certain. `published`: published teams of this six (src/data/published.ts's publishedFor): their
+ * sets count, as likely theirs (publishedWeight).
+ */
+export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] = [], published: readonly PublishedTeam[] = []): Beliefs {
   const t0 = performance.now();
   const gen = getGen(fmt.gen);
   const previews = battle.oppPreview;
@@ -645,7 +808,19 @@ export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] =
     const all = (get: (f: Facts) => string[]) => [...new Set([facts[j], ...then].flatMap(get))];
     return {items: all(f => f.items), abilities: all(f => f.abilities), moves: all(f => f.moves), formes: all(f => f.formes)};
   });
-  const spaces = previews.map((name, j) => (name ? buildMonSpace(fmt, gen, name, previews.filter((p, k) => k !== j && p), shown[j]) : null));
+  // Its published sets: what they hold, can do and the stat points they give are possible (however rare in the data).
+  const pubSets = previews.map(name => (name && published.length ? publishedSetsOf(fmt, name, published) : []));
+  const extras = shown.map((x, j) => {
+    const pub = pubSets[j].map(p => p.set);
+    if (!pub.length) return x;
+    const add = (xs: string[], more: (string | undefined)[]) => [...new Set([...xs, ...more.filter((m): m is string => !!m)])];
+    return {
+      items: add(x.items, pub.map(s => s.item)), abilities: add(x.abilities, pub.map(s => s.ability)),
+      moves: add(x.moves, pub.flatMap(s => s.moves)), formes: add(x.formes, pub.map(s => megaOf(gen, s))),
+      spreads: pub.flatMap(s => (s.sp && s.nature ? [{nature: s.nature, evs: s.sp}] : [])),
+    };
+  });
+  const spaces = previews.map((name, j) => (name ? buildMonSpace(fmt, gen, name, previews.filter((p, k) => k !== j && p), extras[j]) : null));
   const ctx: Ctx = {fmt, gen, battle, spaces};
   const logPost = spaces.map(s => (s ? Float64Array.from(s.logPrior) : null));
   const notes: EvidenceNote[] = [];
@@ -667,6 +842,18 @@ export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] =
     }
     notes.push({eventId: 'past', slot: j, kind: 'past', note: `met before (${past.length} game${past.length > 1 ? 's' : ''}): as likely the same sets`, consistent: 1});
   }
+  // Published teams of this six: each one's published sets, as likely its set.
+  const pubShare: (PublishedShare | undefined)[] = [];
+  pubSets.forEach((sets, j) => {
+    const space = spaces[j];
+    const lp = logPost[j];
+    if (!space || !lp || !sets.length) return;
+    const lean = publishedLean(gen, space, normalizeLog(space.logPrior), sets, facts[j]);
+    if (!lean) return;
+    for (let h = 0; h < space.n; h++) lp[h] += Math.log(lean.factor[h]);
+    pubShare[j] = lean.share;
+    notes.push({eventId: 'published', slot: j, kind: 'past', note: `published (${sets.length} set${sets.length > 1 ? 's' : ''}): as likely its set`, consistent: 1});
+  });
   const {oppPairs, choiceBroken} = gatherEvidence(ctx, facts, logPost, notes);
 
   const post = logPost.map(lp => (lp ? normalizeLog(lp) : null));
@@ -754,7 +941,7 @@ export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] =
         : [...formeTera.entries()].map(([name, [a, b]]) => ({name, p: a, prior: b})).sort((x, y) => y.p - x.p);
     }
     const then = same[j] ? {moves: shown[j].moves.filter(m => !f.moves.includes(m)), same: same[j]!} : undefined;
-    return summarize(j, space, p, pr, f, choiceBroken[j], tera, then);
+    return summarize(j, space, p, pr, f, choiceBroken[j], tera, then, pubShare[j]);
   });
   return {mons, notes, ms: performance.now() - t0};
 }
@@ -762,7 +949,7 @@ export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] =
 /** A belief from its posterior: what's shown of it (formes, items, abilities, stats, spreads, moves). */
 function summarize(
   slot: number, space: MonSpace, p: Float64Array, pr: Float64Array, f: Facts, choiceBroken: boolean, tera: DistEntry[] | undefined,
-  then?: {moves: string[]; same: Float64Array},
+  then?: {moves: string[]; same: Float64Array}, pub?: PublishedShare,
 ): MonBelief {
   return {
     slot,
@@ -777,10 +964,11 @@ function summarize(
     tera,
     stats: statBeliefs(space, p, pr),
     spreads: spreadBeliefs(space, p, pr),
-    moves: moveBeliefs(space, p, pr, f, then),
+    moves: moveBeliefs(space, p, pr, f, then, pub),
     choiceBroken,
     megaAbilityOf: Object.fromEntries(space.formes.filter(fm => fm.megaAbility).map(fm => [fm.species, fm.megaAbility!])),
     ...(then ? {then} : {}),
+    ...(pub ? {pub} : {}),
   };
 }
 
@@ -806,7 +994,7 @@ export function assumingFormes(b: MonBelief, keep: (forme: string) => boolean): 
   if (!(mass > 1e-12) || !(priorMass > 0)) return b;
   normalizeInPlace(p);
   normalizeInPlace(pr);
-  return summarize(b.slot, space, p, pr, b.facts, b.choiceBroken, b.tera, b.then);
+  return summarize(b.slot, space, p, pr, b.facts, b.choiceBroken, b.tera, b.then, b.pub);
 }
 
 export {defaultCondition};
