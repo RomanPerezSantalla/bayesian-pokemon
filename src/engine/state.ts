@@ -7,7 +7,7 @@
  * abilities, berries, end-of-turn residuals.
  */
 import LEGAL_ABILITIES from '../data/abilities.gen.json';
-import {move as dexMove, toID, type BoostID, type Gen} from '../data/dex';
+import {isDamagingMove, move as dexMove, toID, type BoostID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
 import {heldItem, makePokemon, roostTypes, typeEffectiveness} from './calc';
 import {megaFormeOf, mySpec} from './likelihood';
@@ -31,7 +31,7 @@ export interface StateCtx {
 const clone = (s: Snapshot): Snapshot => structuredClone(s);
 /** A Pokémon's condition without these (what goes when it leaves the field, or wears off). */
 const without = (c: MonCondition, ...keys: ('types' | 'exposed' | 'roosted' | 'charged' | 'odd' | 'abilityChanged' | 'abilityNow' | 'holds' | 'blade' | 'bound' | 'seeded'
-  | 'salted')[]): MonCondition => {
+  | 'salted' | 'slowStart' | 'commanding')[]): MonCondition => {
   const out = {...c};
   for (const k of keys) delete out[k];
   return out;
@@ -49,6 +49,14 @@ export const WEATHER_ABILITY: Record<string, Weather> = {Drought: 'Sun', Drizzle
 export const TERRAIN_ABILITY: Record<string, FieldCondition['terrain']> = {
   'Electric Surge': 'Electric', 'Grassy Surge': 'Grassy', 'Psychic Surge': 'Psychic', 'Misty Surge': 'Misty',
 };
+/** What an entry ability changes this turn, named as the board shows it (Intimidate, the weather, the terrain); else none. */
+export function entryEffect(ability: string | undefined): string | undefined {
+  if (!ability) return undefined;
+  if (ability === 'Intimidate') return 'Intimidate';
+  if (WEATHER_ABILITY[ability]) return WEATHER_ABILITY[ability];
+  return TERRAIN_ABILITY[ability] ? `${TERRAIN_ABILITY[ability]} Terrain` : undefined;
+}
+
 const IGNORES_INTIMIDATE = new Set(['Clear Body', 'White Smoke', 'Full Metal Body', 'Hyper Cutter', 'Inner Focus', 'Oblivious', 'Own Tempo', 'Scrappy', 'Mirror Armor']);
 const BLOCKS_DROPS = new Set(['Clear Body', 'White Smoke', 'Full Metal Body']);
 
@@ -196,6 +204,12 @@ function toggleRoom(f: FieldCondition, key: 'trickRoom' | 'magicRoom' | 'wonderR
 }
 
 const SCREENS = ['reflect', 'lightScreen', 'auroraVeil'] as const;
+/**
+ * Moves that break the target's side's screens as they hit (the calc leaves them out of that hit's damage). The game
+ * says "Your side's Reflect wore off!" after it, which can go unread (6 Dec: a second line much like the first was
+ * dropped, and Light Screen stayed up).
+ */
+export const BREAKS_SCREENS = new Set(['brickbreak', 'psychicfangs', 'ragingbull']);
 
 function clearHazards(f: FieldCondition, side: SideID) {
   f[side] = {...f[side], stealthRock: false, spikes: 0, toxicSpikes: 0, stickyWeb: false};
@@ -245,13 +259,18 @@ function applyFieldEffects(ctx: StateCtx, live: Snapshot, actor: MonRef, fx: Mov
   }
 }
 
-function switchInAbility(ctx: StateCtx, live: Snapshot, ref: MonRef, ability: string | undefined) {
+/** `between`: it came in between turns (a lead, in for one that fainted), not during one (a switch, a pivot). */
+function switchInAbility(ctx: StateCtx, live: Snapshot, ref: MonRef, ability: string | undefined, between = true) {
   if (!ability) return;
   const w = WEATHER_ABILITY[ability];
   if (w) setWeather(ctx, live, w, ref);
   const t = TERRAIN_ABILITY[ability];
   if (t) setTerrain(ctx, live, t, ref);
   if (ability === 'Intimidate') applyIntimidate(ctx, live, ref, 1);
+  // Its first 5 turns on the field at half Attack and Speed; a turn it came in during isn't one of them (5 Dec: never
+  // counted, a Regigigas was taken to outspeed and hit twice as hard as it did, its moves thrown out as impossible).
+  const c = live.mons[monKey(ref)];
+  if (ability === 'Slow Start' && c) live.mons[monKey(ref)] = {...c, abilityOn: true, slowStart: between ? 5 : 6};
 }
 
 /** On the ground, for all that's known (not a Flying type, no Levitate or Air Balloon): terrain reaches it. */
@@ -432,7 +451,9 @@ export function applyAction(ctx: StateCtx, live: Snapshot, ev: ActionEvent): Sna
   // Moving again closes the opening a Glaive Rush left.
   const mover = next.mons[actorKey];
   if (mover?.exposed !== undefined) next.mons[actorKey] = without(mover, 'exposed');
-  const damaging = ev.hits.length > 0 || !!ctx.gen.moves.get(toID(ev.move))?.basePower;
+  // An attack by its category, not its power: Final Gambit, Low Kick, Super Fang and the like list none (their damage
+  // is worked out), and taken for status moves, one into a Protect "worked": a Final Gambit fainted its user.
+  const damaging = ev.hits.length > 0 || isDamagingMove(ctx.gen, ev.move);
 
   const moveType = ctx.gen.moves.get(toID(ev.move))?.type;
   for (const hit of ev.hits) {
@@ -441,6 +462,11 @@ export function applyAction(ctx: StateCtx, live: Snapshot, ev: ActionEvent): Sna
     // A Fire move taken in by Flash Fire: its Fire moves are stronger from now on (the calc applies it where that's its ability).
     if (t && hit.noEffect && moveType === 'Fire' && mayHaveAbility(ctx, next, hit.target, 'Flash Fire')) t.abilityOn = true;
     if (!t || hit.noEffect) continue;
+    if (BREAKS_SCREENS.has(toID(ev.move))) {
+      const side = hit.target.side;
+      next.field[side] = {...next.field[side], reflect: false, lightScreen: false, auroraVeil: false};
+      untime(next.field, SCREENS.map(k => `${side}.${k}`));
+    }
     const max = maxHPOf(ctx, next, hit.target);
     if (hit.unread) {
       // Hit, but the HP wasn't read: unknown until the next reading. Guaranteed effects still happen.
@@ -582,6 +608,15 @@ function batonPassed(battle: Battle, side: SideID, out: number): boolean {
   return false;
 }
 
+/**
+ * A Tatsugiri inside its Dondozo (Commander), which still stands beside it: it can't be hit and doesn't move, so it's
+ * left out of the turn order, the board and a move's targets. Out again once the Dondozo faints.
+ */
+export function inCommand(live: Snapshot, ref: MonRef): boolean {
+  const into = live.mons[`${ref.side}${ref.slot}`]?.commanding;
+  return into !== undefined && live.active[ref.side].includes(into) && (live.mons[`${ref.side}${into}`]?.hp ?? 1) > 0;
+}
+
 /** Put `slotIn` into `position` (or empty it), with switch-in abilities; after a Baton Pass, the stages go with it. */
 export function applySwitch(
   ctx: StateCtx, live: Snapshot, side: SideID, position: number, slotIn: number | null, entryAbility = true,
@@ -597,7 +632,12 @@ export function applySwitch(
   if (out !== null && out !== undefined) {
     const c = next.mons[`${side}${out}`];
     if (c && slotIn !== null && batonPassed(ctx.battle, side, out)) passed = {...c.boosts};
-    if (c) next.mons[`${side}${out}`] = {...without(c, 'types', 'exposed', 'roosted', 'charged', 'odd', 'abilityChanged', 'abilityNow', 'blade', 'bound', 'seeded', 'salted'), boosts: {}, abilityOn: false, toxic: 0};
+    if (c) {
+      next.mons[`${side}${out}`] = {
+        ...without(c, 'types', 'exposed', 'roosted', 'charged', 'odd', 'abilityChanged', 'abilityNow', 'blade', 'bound', 'seeded', 'salted', 'slowStart', 'commanding'),
+        boosts: {}, abilityOn: false, toxic: 0, ...(c.itemGone && !c.holds ? {unburdenSpent: true} : {}),
+      };
+    }
     // Its binding moves let go of those they held.
     for (const [key, m] of Object.entries(next.mons)) if (m.bound && m.bound.by.side === side && m.bound.by.slot === out) next.mons[key] = without(m, 'bound');
   }
@@ -609,7 +649,9 @@ export function applySwitch(
   if (slotIn !== null) entryHazards(ctx, next, {side, slot: slotIn});
   if (slotIn !== null && entryAbility) {
     const ref = {side, slot: slotIn};
-    switchInAbility(ctx, next, ref, knownAbility(ctx, next, ref));
+    // Sent in between turns: for one that fainted (or into an empty place), not as a move of this turn.
+    const between = out === null || out === undefined || (live.mons[`${side}${out}`]?.hp ?? 1) <= 0;
+    switchInAbility(ctx, next, ref, knownAbility(ctx, next, ref), between);
   }
   return next;
 }
@@ -693,6 +735,14 @@ export function applyEndTurn(ctx: StateCtx, live: Snapshot): Snapshot {
   for (const [key, c] of Object.entries(next.mons)) if (c.exposed !== undefined && c.exposed < ctx.battle.turn) next.mons[key] = without(c, 'exposed');
   // Roost's lost Flying type comes back as the turn ends.
   for (const [key, c] of Object.entries(next.mons)) if (c.roosted !== undefined) next.mons[key] = without(c, 'roosted');
+  // Slow Start lets go as its 5th turn on the field ends.
+  for (const side of ['me', 'opp'] as const) {
+    for (const slot of next.active[side]) {
+      const c = slot === null ? undefined : next.mons[`${side}${slot}`];
+      if (!c?.slowStart) continue;
+      next.mons[`${side}${slot}`] = c.slowStart > 1 ? {...c, slowStart: c.slowStart - 1} : {...without(c, 'slowStart'), abilityOn: false};
+    }
+  }
 
   for (const side of ['me', 'opp'] as const) {
     for (const slot of next.active[side]) {

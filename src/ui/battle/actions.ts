@@ -5,7 +5,7 @@
 import {toID} from '../../data/dex';
 import {uid} from '../../engine/battle';
 import {
-  applyAction, applyCheck, applyEndTurn, applyEntryAbilities, applyMega, applySwitch, type StateCtx,
+  applyAction, applyCheck, applyEndTurn, applyEntryAbilities, applyMega, applySwitch, inCommand, type StateCtx,
 } from '../../engine/state';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type BattleEvent, type CheckEvent, type MonRef, type RevealEvent,
@@ -77,7 +77,8 @@ export function stillToMove(b: Battle): MonRef[] {
     for (const slot of b.live.active[side]) {
       if (slot === null) continue;
       const ref = {side, slot};
-      if ((b.live.mons[monKey(ref)]?.hp ?? 1) <= 0) continue;
+      // (A Tatsugiri inside its Dondozo doesn't move.)
+      if ((b.live.mons[monKey(ref)]?.hp ?? 1) <= 0 || inCommand(b.live, ref)) continue;
       if (acts.some(a => sameMon(a.actor, ref)) || cameInThisTurn(b, ref) || flinched(acts, ref)) continue;
       out.push(ref);
     }

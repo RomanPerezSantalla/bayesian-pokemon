@@ -8,6 +8,7 @@
  */
 import type {BoostID} from '../../../data/dex';
 import type {Boosts, FieldCondition, SideID, Terrain, Weather} from '../../../engine/types';
+import {squash} from './text';
 
 export type SideNews = 'tailwind' | 'reflect' | 'lightScreen' | 'auroraVeil' | 'stealthRock' | 'spikes' | 'toxicSpikes' | 'stickyWeb';
 
@@ -22,6 +23,40 @@ const weather = (value: Weather | null, upkeep?: boolean): FieldNews => ({what: 
 const terrain = (value: Terrain | null): FieldNews => ({what: 'terrain', value});
 const room = (what: 'trickRoom' | 'magicRoom' | 'wonderRoom' | 'gravity', value: boolean): FieldNews => ({what, value});
 const side = (what: SideNews, value: boolean): FieldNews => ({what, value});
+
+/** The move-select screen's first field timer, as read ("Grassy Terrain4/5", "TrickRoom3/5", "Reflect:4/8"). */
+export interface FieldTimer {
+  /** The field's own (a weather, a terrain, a room): as news; its timer's key is its `what`. */
+  news?: FieldNews;
+  /** One side's (Reflect, Tailwind…): whose isn't shown. */
+  side?: SideNews;
+  label: string;
+  /** Turns left, this one included. */
+  left: number;
+  /** Of how many it was set for: 8 with what stretches it (Light Clay, a weather rock, Terrain Extender). */
+  total: number;
+}
+
+const TIMED: Record<string, [FieldNews | SideNews, string]> = {
+  harshsunlight: [weather('Sun'), 'Sun'], rain: [weather('Rain'), 'Rain'], sandstorm: [weather('Sand'), 'Sandstorm'],
+  snow: [weather('Snow'), 'Snow'], grassyterrain: [terrain('Grassy'), 'Grassy Terrain'],
+  psychicterrain: [terrain('Psychic'), 'Psychic Terrain'], electricterrain: [terrain('Electric'), 'Electric Terrain'],
+  mistyterrain: [terrain('Misty'), 'Misty Terrain'], trickroom: [room('trickRoom', true), 'Trick Room'],
+  gravity: [room('gravity', true), 'Gravity'], magicroom: [room('magicRoom', true), 'Magic Room'],
+  wonderroom: [room('wonderRoom', true), 'Wonder Room'], reflect: ['reflect', 'Reflect'], lightscreen: ['lightScreen', 'Light Screen'],
+  auroraveil: ['auroraVeil', 'Aurora Veil'], tailwind: ['tailwind', 'Tailwind'],
+};
+
+/** A field timer read off the move-select screen, if it's one ("Harsh Sunlight4", its total unread, isn't). */
+export function fieldTimer(text: string): FieldTimer | null {
+  const m = /^(.*?)[\s:]*(\d)\s*\/\s*(\d)\s*$/.exec(text.trim());
+  const timed = m ? TIMED[squash(m[1])] : undefined;
+  if (!m || !timed) return null;
+  const [left, total] = [Number(m[2]), Number(m[3])];
+  if (![4, 5, 8].includes(total) || left < 1 || left > total) return null;
+  const [what, label] = timed;
+  return typeof what === 'string' ? {side: what, label, left, total} : {news: what, label, left, total};
+}
 
 /** Where the line names whose side it is: "…blowing on the opposing side!" after, "Your side's Reflect wore off!" before. */
 type Whose = 'after' | 'before';
@@ -222,6 +257,9 @@ const CHANGES: [string[], number, boolean?][] = ([
 ] as [string, number, boolean?][])
   .map(([p, by, limit]) => [p.split(' '), by, limit] as [string[], number, boolean?])
   .sort((a, b) => b[0].length - a[0].length);
+
+/** The words of the stat lines ("Sp. Atk", "harshly fell"), which the reader runs together too ("…'s Sp. Atkfell!", 5 Dec). */
+export const STAT_LINE_WORDS: readonly string[] = [...STAT_WORDS, ...CHANGES].flatMap(([p]) => p);
 
 /**
  * A stat change at `i`, after the Pokémon's name: the stats and how far they went. `limit`: it

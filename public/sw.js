@@ -42,7 +42,10 @@ async function cacheFirst(request, credentialless = false) {
   const hit = await cache.match(request.url);
   if (hit) return hit;
   const res = await (credentialless ? fetch(request.url, {mode: 'no-cors', credentials: 'omit'}) : fetch(request));
-  if (res.ok || res.type === 'opaque') cache.put(request, res.clone());
+  // A build's file that's gone (a page older than the build) comes back as the app's page, the server's answer for a
+  // path it doesn't have: kept, it would stand in for the file under that name for good.
+  const page = (res.headers.get('content-type') ?? '').includes('text/html') && !/\.html?$/.test(new URL(request.url).pathname);
+  if ((res.ok && !page) || res.type === 'opaque') cache.put(request, res.clone());
   return res;
 }
 

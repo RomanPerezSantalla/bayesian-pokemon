@@ -30,6 +30,69 @@ const SNEASLER: OfficialEntry = {
   teammate: [],
 };
 
+/** A generic Charizard listing as the in-game Battle Data has them: mostly Mega Y, a few Mega X. */
+const CHARIZARD: OfficialEntry = {
+  position: 20,
+  move: [
+    ['Heat Wave', 99, 1], ['Protect', 95, 2], ['Weather Ball', 85, 3], ['Solar Beam', 50, 4], ['Scorching Sands', 30, 5],
+    ['Overheat', 15, 6], ['Air Slash', 10, 7], ['Tailwind', 8, 8], ['Focus Blast', 5, 9], ['Will-O-Wisp', 3, 10],
+  ],
+  held_item: [['Charizardite Y', 94, 1], ['Focus Sash', 2, 2], ['Choice Specs', 1.5, 3], ['Charizardite X', 1.3, 4], ['Life Orb', 1, 5]],
+  ability: [['Solar Power', 60, 1], ['Blaze', 40, 2]],
+  stat_alignment: [['Timid', 50, 'spe', 'atk', 1], ['Modest', 45, 'spa', 'atk', 2], ['Bold', 3, 'def', 'atk', 3], ['Adamant', 1, 'atk', 'spa', 4]],
+  stat_points: [[40, 2, 0, 0, 32, 0, 32, 1], [20, 32, 0, 0, 32, 0, 2, 2], [10, 32, 0, 2, 32, 0, 0, 3]],
+  teammate: [],
+};
+
+/** A generic Conkeldurr listing, a stray Charizardite Y among its items (as one was on 5 Dec, 0.1%). */
+const CONKELDURR: OfficialEntry = {
+  position: 60,
+  move: [
+    ['Drain Punch', 90, 1], ['Mach Punch', 85, 2], ['Thunder Punch', 75, 3], ['Knock Off', 60, 4], ['Protect', 30, 5],
+    ['Ice Punch', 15, 6], ['Detect', 10, 7], ['Close Combat', 8, 8], ['Wide Guard', 5, 9], ['Rock Slide', 3, 10],
+  ],
+  held_item: [['Flame Orb', 70, 1], ['Assault Vest', 20, 2], ['Charizardite Y', 0.1, 3]],
+  ability: [['Guts', 90, 1], ['Iron Fist', 10, 2]],
+  stat_alignment: [['Brave', 80, 'atk', 'spe', 1], ['Adamant', 20, 'atk', 'spa', 2]],
+  stat_points: [[60, 32, 32, 2, 0, 0, 0, 1]],
+  teammate: [],
+};
+
+describe('Megas from the stones a species holds', () => {
+  // Conkeldurr last: a Mega made of its listing would be the one that stands.
+  const official: OfficialSnapshot = {season: 'M-D', date: '05_12_2026', format: 'Doubles', pokemon: {Charizard: CHARIZARD, Conkeldurr: CONKELDURR}};
+  const out = fuse(info, structure, official);
+  const moves = (forme: string) => new Map(out.species[forme].moves);
+
+  it("only its own: another's is just an item (a Conkeldurr's Charizardite Y doesn't write its moves over Mega Charizard Y's)", () => {
+    expect(out.preview.Conkeldurr).toEqual(['Conkeldurr']);
+    expect(moves('Charizard-Mega-Y').get('Heat Wave')).toBeGreaterThan(0.9);
+    expect(moves('Charizard-Mega-Y').has('Drain Punch')).toBe(false);
+    expect(moves('Charizard-Mega-Y').has('Thunder Punch')).toBe(false);
+  });
+
+  it("not a regional forme's (an Alolan Raichu with Raichunite X is just an Alolan Raichu)", () => {
+    const raichu: OfficialEntry = {...CONKELDURR, move: [['Fake Out', 90, 1], ['Thunderbolt', 80, 2], ['Psychic', 60, 3]], held_item: [['Raichunite X', 5, 1], ['Focus Sash', 60, 2]], ability: [['Surge Surfer', 100, 1]]};
+    const alola = fuse(info, structure, {...official, pokemon: {'Raichu-Alola': raichu}});
+    expect(alola.preview['Raichu-Alola']).toEqual(['Raichu-Alola']);
+    expect(alola.species['Raichu-Mega-X']?.moves.some(([m]) => m === 'Psychic')).toBeFalsy();
+  });
+
+  it("one under half its species fights as its own (Mega Charizard X: physical, Dragon Claw), not as the listing's whole", () => {
+    const x = out.species['Charizard-Mega-X'];
+    expect(x.weight).toBeLessThan(0.05 * out.species['Charizard-Mega-Y'].weight);
+    expect(moves('Charizard-Mega-X').get('Dragon Claw')).toBeGreaterThan(0.5);
+    expect(moves('Charizard-Mega-X').get('Weather Ball') ?? 0).toBeLessThan(0.1);
+    // Its spreads and alignments too: Attack, not the listing's Special Attack.
+    expect(x.spreads[0][1][1]).toBe(32);
+    expect(x.spreads[0][1][3]).toBe(0);
+    expect(['Adamant', 'Jolly']).toContain(x.natures[0][0]);
+    // The likelier one keeps the listing's.
+    expect(moves('Charizard-Mega-Y').get('Weather Ball')).toBeGreaterThan(0.5);
+    expect(out.species['Charizard-Mega-Y'].spreads[0][1][3]).toBe(32);
+  });
+});
+
 describe('alignments and spreads from the in-game data, which lists them apart', () => {
   const official: OfficialSnapshot = {season: 'M6', date: '02_10_2026', format: 'Doubles', pokemon: {Sneasler: SNEASLER}};
   const spreads = fuse(info, structure, official).species.Sneasler.spreads;

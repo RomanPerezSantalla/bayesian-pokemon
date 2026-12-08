@@ -62,6 +62,50 @@ function ocrFiles(): Plugin {
   };
 }
 
+/**
+ * The in-game Battle Data at /official/ for `npm run dev`, `npm run preview` and `npm run phone`, as
+ * functions/official gives it on Cloudflare Pages: from championsbattledata.com, each answer kept in .cache/official/
+ * and served from there when the site can't be reached. On 28 Nov it couldn't be, a new browser profile had no copy of
+ * its own, and a battle went by Showdown's older data, where Rillaboom isn't: none of its moves showed until used.
+ */
+function officialData(): Plugin {
+  const upstream = 'https://championsbattledata.com/data/meta/';
+  /** index.json, or season/date/format (M6/22_09_2026/Doubles.json): nothing else goes upstream. */
+  const paths = /^(?:index\.json|[A-Za-z0-9_-]{1,32}\/\d{2}_\d{2}_\d{4}\/(?:Doubles|Singles)\.json)$/;
+  const dir = path.resolve('.cache/official');
+  const serve: Connect.NextHandleFunction = (req, res) => {
+    const want = decodeURIComponent((req.url ?? '').split('?')[0].replace(/^\//, ''));
+    const send = (status: number, body: string | Buffer, from: string) => {
+      res.statusCode = status;
+      res.setHeader('Content-Type', status === 200 ? 'application/json' : 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Official-From', from);
+      res.end(body);
+    };
+    if (!paths.test(want)) return send(404, 'Not found', 'none');
+    const file = path.join(dir, want);
+    fetch(upstream + want, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)})
+      .then(async r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const body = Buffer.from(await r.arrayBuffer());
+        // Only JSON is kept (a site in trouble may answer with a page).
+        JSON.parse(body.toString('utf8'));
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        fs.writeFileSync(file, body);
+        send(200, body, 'site');
+      })
+      .catch(() => {
+        if (fs.existsSync(file)) send(200, fs.readFileSync(file), 'kept copy');
+        else send(502, 'Battle Data unreachable, and no copy kept here', 'none');
+      });
+  };
+  return {
+    name: 'official-data',
+    configureServer: server => void server.middlewares.use('/official', serve),
+    configurePreviewServer: server => void server.middlewares.use('/official', serve),
+  };
+}
+
 /** The reading worker hands ONNX Runtime its WebAssembly from /ocr/, so the copy its bundle points at (14 MB) isn't built in. */
 function ortWasmServed(): Plugin {
   return {
@@ -74,24 +118,14 @@ function ortWasmServed(): Plugin {
   };
 }
 
-/** What functions/official does on Cloudflare Pages, for `npm run dev` and `npm run preview` (without the edge cache). */
-const official = {
-  '/official': {
-    target: 'https://championsbattledata.com',
-    changeOrigin: true,
-    rewrite: (p: string) => p.replace(/^\/official/, '/data/meta'),
-  },
-};
-
 // `base: './'` keeps the build relocatable (any static host, any path).
 export default defineConfig({
   base: './',
-  plugins: [react(), linkPreview(), ocrFiles()],
+  plugins: [react(), linkPreview(), ocrFiles(), officialData()],
   // __TEST_LOG__ is turned on only by `npm run phone` (scripts/phone.mjs).
   define: {__APP_BUILD__: JSON.stringify(buildId()), __TEST_LOG__: 'false'},
   // Lets a Cloudflare quick tunnel reach the dev server (HTTPS on a phone).
-  server: {allowedHosts: ['.trycloudflare.com'], proxy: official},
-  preview: {proxy: official},
+  server: {allowedHosts: ['.trycloudflare.com']},
   // Most of the bundle is @smogon/calc's data for every generation.
   build: {chunkSizeWarningLimit: 1200},
   // Module workers, like the inference one.

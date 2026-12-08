@@ -1,0 +1,448 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {describe, expect, it} from 'vitest';
+import {getGen} from '../data/dex';
+import type {FormatInfo} from '../data/format';
+import {fuse, type Structure} from '../data/fuse';
+import {parseTeam} from '../data/paste';
+import {hitVerdict} from '../ui/battle/verdict';
+import {createBattle, helpingHandThisTurn} from './battle';
+import {stateCtx} from './ctx';
+import {computeBeliefs} from './posterior';
+import {myMoveInto, oppMoveInto, predictionSnapshot, spreadTargets, switchInTurn, whatIfSnapshot, type TheirSwitch} from './predict';
+import {mySpec} from './likelihood';
+import {entryEffect} from './state';
+import type {ActionEvent, Battle} from './types';
+
+const gen = getGen(0);
+const data = (f: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../public/data', f), 'utf8'));
+const info = (data('formats.json').formats as FormatInfo[]).find(f => f.id === 'champions-doubles')!;
+const fmt = fuse(info, data('structure-doubles.json') as Structure, null);
+
+// Generic sets: a grounded attacker, a Flying one with a weather Mega, a Psychic Surge and a Drizzle setter.
+const TEAM = parseTeam(`Kingambit @ Choice Band
+Ability: Defiant
+EVs: 32 Atk / 32 Spe
+Adamant Nature
+- Iron Head
+- Sucker Punch
+
+Charizard @ Charizardite Y
+Ability: Blaze
+- Heat Wave
+- Air Slash
+
+Indeedee-F @ Sitrus Berry
+Ability: Psychic Surge
+- Expanding Force
+- Follow Me
+
+Pelipper @ Sitrus Berry
+Ability: Drizzle
+- Hurricane
+- Weather Ball`);
+
+const KINGAMBIT = 0;
+const CHARIZARD = 1;
+const INDEEDEE = 2;
+const PELIPPER = 3;
+
+/** Theirs Incineroar and Whimsicott on the field (Farigiraf and others behind); mine as given, all four brought. */
+function battle(mine: [number, number], terrain?: 'Grassy' | 'Psychic'): Battle {
+  const b = createBattle(fmt, TEAM, ['Incineroar', 'Whimsicott', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal'], 'what-if');
+  b.live.active = {me: [...mine], opp: [0, 1]};
+  b.brought = [0, 1, 2, 3];
+  if (terrain) b.live.field = {...b.live.field, terrain};
+  return b;
+}
+
+/** Their `opp`'s move into my `slot`, in the battle as given or with a what-if's switch made. */
+function theirHit(b: Battle, opp: number, slot: number, move: string, w?: {in: number; out: number}) {
+  const beliefs = computeBeliefs(fmt, b).mons;
+  const turn = w ? {...b, live: whatIfSnapshot(stateCtx(fmt, gen, b, beliefs), [w])!} : b;
+  const {snap} = predictionSnapshot(gen, turn, turn.live, beliefs[opp]!, true, w ? [w.in] : []);
+  return oppMoveInto(fmt, gen, turn, beliefs[opp]!, slot, move, snap)!;
+}
+
+function myHit(b: Battle, opp: number, slot: number, move: string) {
+  const belief = computeBeliefs(fmt, b).mons[opp]!;
+  const {snap} = predictionSnapshot(gen, b, b.live, belief);
+  return myMoveInto(fmt, gen, b, belief, slot, move, snap)!;
+}
+
+describe('what a switch-in or Mega of yours changes this turn: the board\'s what-if (28 Nov)', () => {
+  it('names what an entry ability changes', () => {
+    expect(entryEffect('Psychic Surge')).toBe('Psychic Terrain');
+    expect(entryEffect('Drizzle')).toBe('Rain');
+    expect(entryEffect('Intimidate')).toBe('Intimidate');
+    expect(entryEffect('Levitate')).toBeUndefined();
+  });
+
+  it('Indeedee in: Psychic Terrain replaces Grassy, and their Fake Out stops on yours on the ground', () => {
+    const b = battle([KINGAMBIT, CHARIZARD], 'Grassy');
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const live = whatIfSnapshot(stateCtx(fmt, gen, b, beliefs), [{in: INDEEDEE, out: CHARIZARD}])!;
+    expect(live.field.terrain).toBe('Psychic');
+    expect(live.active.me).toEqual([KINGAMBIT, INDEEDEE]);
+
+    const now = theirHit(b, 0, KINGAMBIT, 'Fake Out');
+    expect(now.hi).toBeGreaterThan(0);
+    const then = theirHit(b, 0, KINGAMBIT, 'Fake Out', {in: INDEEDEE, out: CHARIZARD});
+    expect(then.hi).toBe(0);
+    expect(then.blocked).toBe(true);
+    expect(hitVerdict(then, 100).text).toBe('blocked');
+    // The one coming in is on the ground too.
+    expect(theirHit(b, 0, INDEEDEE, 'Fake Out', {in: INDEEDEE, out: CHARIZARD}).blocked).toBe(true);
+  });
+
+  it('Psychic Terrain shields only those on the ground: a Flying type still takes Fake Out', () => {
+    const b = battle([KINGAMBIT, CHARIZARD], 'Psychic');
+    expect(theirHit(b, 0, KINGAMBIT, 'Fake Out').blocked).toBe(true);
+    const zard = theirHit(b, 0, CHARIZARD, 'Fake Out');
+    expect(zard.hi).toBeGreaterThan(0);
+    expect(zard.blocked).toBeUndefined();
+  });
+
+  it('their Armor Tail stops your priority move: blocked, not immune', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    b.live.active.opp = [2, 1];
+    const punch = myHit(b, 2, KINGAMBIT, 'Sucker Punch');
+    expect(punch.hi).toBe(0);
+    expect(punch.blocked).toBe(true);
+    expect(myHit(b, 2, KINGAMBIT, 'Iron Head').hi).toBeGreaterThan(0);
+  });
+
+  it('Pelipper in: rain halves their fire on yours (and Charizard, counted as Mega Evolving, had the sun up)', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    const sunny = theirHit(b, 0, KINGAMBIT, 'Flare Blitz');
+    b.megaPlan = {me: null};
+    const dry = theirHit(b, 0, KINGAMBIT, 'Flare Blitz');
+    expect(sunny.hi / dry.hi).toBeGreaterThan(1.4);
+    const wet = theirHit(b, 0, KINGAMBIT, 'Flare Blitz', {in: PELIPPER, out: CHARIZARD});
+    expect(wet.hi / dry.hi).toBeGreaterThan(0.45);
+    expect(wet.hi / dry.hi).toBeLessThan(0.55);
+  });
+
+  it('one coming in can\'t Mega Evolve on its way in: no Mega, and no weather from its Mega', () => {
+    const b = battle([KINGAMBIT, INDEEDEE]);
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const turn = {...b, live: whatIfSnapshot(stateCtx(fmt, gen, b, beliefs), [{in: CHARIZARD, out: INDEEDEE}])!};
+    expect(turn.live.active.me).toEqual([KINGAMBIT, CHARIZARD]);
+    const asIf = predictionSnapshot(gen, turn, turn.live, beliefs[0]!);
+    expect(asIf.myCan).toContain(CHARIZARD);
+    expect(asIf.snap.field.weather).toBe('Sun');
+    const idle = predictionSnapshot(gen, turn, turn.live, beliefs[0]!, true, [CHARIZARD]);
+    expect(idle.myCan).not.toContain(CHARIZARD);
+    expect(idle.myMegas).not.toContain(CHARIZARD);
+    expect(idle.snap.field.weather).toBeUndefined();
+  });
+
+  it('no what-if for one that can\'t come in: fainted, on the field, or not brought', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    const ctx = stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons);
+    expect(whatIfSnapshot(ctx, [{in: KINGAMBIT, out: CHARIZARD}])).toBeNull();
+    expect(whatIfSnapshot(ctx, [{in: INDEEDEE, out: PELIPPER}])).toBeNull();
+    // Two for one place, or one for two.
+    expect(whatIfSnapshot(ctx, [{in: INDEEDEE, out: CHARIZARD}, {in: PELIPPER, out: CHARIZARD}])).toBeNull();
+    expect(whatIfSnapshot(ctx, [{in: INDEEDEE, out: CHARIZARD}, {in: INDEEDEE, out: KINGAMBIT}])).toBeNull();
+    b.live.mons[`me${INDEEDEE}`] = {...b.live.mons[`me${INDEEDEE}`], hp: 0};
+    expect(whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), [{in: INDEEDEE, out: CHARIZARD}])).toBeNull();
+  });
+});
+
+describe('their Focus Sash on a sure KO: the KO chance and the Sash odds (28 Nov: "KO 28%" on 113–175%)', () => {
+  it('at full HP, a hit that always KOs is a KO only where it has no Sash; the Sash odds make up the rest', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    // +6: a hit that would KO whatever it holds or how bulky it is.
+    b.live.mons[`me${KINGAMBIT}`] = {...b.live.mons[`me${KINGAMBIT}`], boosts: {atk: 6}};
+    const hit = myHit(b, 1, KINGAMBIT, 'Iron Head');
+    expect(hit.lo).toBeGreaterThan(100);
+    expect(hit.sashSaves).toBeGreaterThan(0.5);
+    expect(hit.ko + hit.sashSaves!).toBeCloseTo(1, 2);
+    const v = hitVerdict(hit, 100);
+    expect(v.text).toMatch(/^KO \d+%$/);
+    expect(v.title).toMatch(/Focus Sash/);
+  });
+
+  it('below full HP the Sash can\'t hold: a sure KO, no Sash odds', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    b.live.mons[`me${KINGAMBIT}`] = {...b.live.mons[`me${KINGAMBIT}`], boosts: {atk: 6}};
+    b.live.mons.opp1 = {...b.live.mons.opp1, hp: 99};
+    const hit = myHit(b, 1, KINGAMBIT, 'Iron Head');
+    expect(hit.ko).toBeGreaterThan(0.99);
+    expect(hit.sashSaves).toBeUndefined();
+  });
+});
+
+describe('Sturdy holds as a Focus Sash does, from full HP (6 Dec: the board left it out)', () => {
+  const STURDY = parseTeam(`Avalugg-Hisui @ Leftovers
+Ability: Sturdy
+- Rock Slide
+
+Charizard @ Charizardite Y
+Ability: Blaze
+- Heat Wave`);
+  const sturdyBattle = () => {
+    const b = createBattle(fmt, STURDY, ['Avalugg-Hisui', 'Tinkaton', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal'], 'sturdy');
+    b.live.active = {me: [0, 1], opp: [0, 1]};
+    b.brought = [0, 1];
+    return b;
+  };
+
+  it('theirs: a hit that always KOs is a KO only where it has no Sturdy (Hisuian Avalugg: 4 in 5)', () => {
+    const b = sturdyBattle();
+    b.live.mons.me1 = {...b.live.mons.me1, boosts: {spa: 6}};
+    const hit = myHit(b, 0, 1, 'Heat Wave');
+    expect(hit.lo).toBeGreaterThan(100);
+    expect(hit.sturdySaves).toBeGreaterThan(0.7);
+    expect(hit.ko + (hit.sashSaves ?? 0) + hit.sturdySaves!).toBeCloseTo(1, 2);
+    expect(hitVerdict(hit, 100).title).toMatch(/Sturdy would in [78]\d%/);
+    b.live.mons.opp0 = {...b.live.mons.opp0, hp: 99};
+    expect(myHit(b, 0, 1, 'Heat Wave').ko).toBeGreaterThan(0.99);
+  });
+
+  it('yours: it holds, unless their Mold Breaker gets past it (Tinkaton\'s, nine times in ten)', () => {
+    const b = sturdyBattle();
+    b.live.mons.opp1 = {...b.live.mons.opp1, boosts: {atk: 6}};
+    const hit = theirHit(b, 1, 0, 'Gigaton Hammer');
+    expect(hit.lo).toBeGreaterThan(100);
+    expect(hit.sturdy).toBe(true);
+    expect(hit.ko).toBeGreaterThan(0.8);
+    expect(hit.ko).toBeLessThan(0.97);
+    // Below full HP it doesn't.
+    b.live.mons.me0 = {...b.live.mons.me0, hp: b.live.mons.me0.hp - 1};
+    const hurt = theirHit(b, 1, 0, 'Gigaton Hammer');
+    expect(hurt.ko).toBeGreaterThan(0.99);
+    expect(hurt.sturdy).toBeUndefined();
+  });
+});
+
+// Two weather setters on the bench, a slow and a fast one on the field.
+const SETTERS = parseTeam(`Kingambit @ Black Glasses
+Ability: Defiant
+- Iron Head
+
+Charizard @ Charizardite Y
+Ability: Blaze
+EVs: 32 Spe
+Timid Nature
+- Heat Wave
+
+Pelipper @ Sitrus Berry
+Ability: Drizzle
+- Hurricane
+
+Torkoal @ Charcoal
+Ability: Drought
+- Eruption`);
+
+// Your Pelipper and Torkoal on the bench there.
+const PELI = 2;
+const TORK = 3;
+
+describe('several weather or terrain setters in one turn: the last to act wins (28 Nov: "there could be multiple")', () => {
+  const setters = (opp: string[] = ['Incineroar', 'Whimsicott', 'Pelipper', 'Tyranitar', 'Gardevoir', 'Torkoal']) => {
+    const b = createBattle(fmt, SETTERS, opp, 'setters');
+    b.live.active = {me: [KINGAMBIT, CHARIZARD], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    return b;
+  };
+  const field = (b: Battle, switches: {in: number; out: number}[]) =>
+    whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), switches)!.field;
+
+  it('two of yours coming in at once: both effects, the second to come in winning where they clash', () => {
+    const b = battle([KINGAMBIT, CHARIZARD], 'Grassy');
+    const both = field(b, [{in: INDEEDEE, out: KINGAMBIT}, {in: PELIPPER, out: CHARIZARD}]);
+    expect(both).toMatchObject({weather: 'Rain', terrain: 'Psychic'});
+    // Charizard is the faster going out, so its replacement comes in first: the one in for Kingambit has the last word.
+    expect(field(setters(), [{in: PELI, out: CHARIZARD}, {in: TORK, out: KINGAMBIT}]).weather).toBe('Sun');
+    expect(field(setters(), [{in: TORK, out: CHARIZARD}, {in: PELI, out: KINGAMBIT}]).weather).toBe('Rain');
+    // Under Trick Room the slower goes first.
+    const tr = setters();
+    tr.live.field = {...tr.live.field, trickRoom: true};
+    expect(field(tr, [{in: PELI, out: CHARIZARD}, {in: TORK, out: KINGAMBIT}]).weather).toBe('Rain');
+  });
+
+  it('a Mega evolves after the switches: Mega Charizard Y\'s sun over the rain one coming in brings', () => {
+    const b = setters();
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const turn = {...b, live: whatIfSnapshot(stateCtx(fmt, gen, b, beliefs), [{in: PELI, out: KINGAMBIT}])!};
+    expect(turn.live.field.weather).toBe('Rain');
+    const pf = predictionSnapshot(gen, turn, turn.live, beliefs[0]!, true, [PELI], {fmt, others: beliefs});
+    expect(pf.myMegas).toContain(CHARIZARD);
+    expect(pf.snap.field.weather).toBe('Sun');
+    expect(pf.megaField).toEqual({weather: 'Sun'});
+  });
+
+  it('one of theirs coming in doesn\'t undo your Mega\'s weather: it comes in first', () => {
+    const b = setters();
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const pelipper = beliefs[2]!;
+    const pf = predictionSnapshot(gen, b, b.live, pelipper, false, [], {fmt, others: beliefs});
+    const ctx = stateCtx(fmt, gen, b, beliefs);
+    // Drizzle, the one it has.
+    expect(switchInTurn(ctx, pf.snap, 'opp', 2, 2)('Drizzle', '').field.weather).toBe('Rain');
+    expect(switchInTurn(ctx, pf.snap, 'opp', 2, 2, pf.megaField)('Drizzle', '').field.weather).toBe('Sun');
+  });
+
+  it('Megas on both sides evolve by Speed: the slower one\'s weather stays (the faster\'s under Trick Room)', () => {
+    const b = setters(['Tyranitar', 'Incineroar', 'Whimsicott', 'Pelipper', 'Gardevoir', 'Torkoal']);
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const ttar = predictionSnapshot(gen, b, b.live, beliefs[0]!, true, [], {fmt, others: beliefs});
+    expect(ttar.mega).toMatchObject({counted: true});
+    expect(ttar.myMegas).toContain(CHARIZARD);
+    // Charizard (fast) evolves before Tyranitar (at most 124): its sun, then their sand.
+    expect(ttar.snap.field.weather).toBe('Sand');
+    b.live.field = {...b.live.field, trickRoom: true};
+    expect(predictionSnapshot(gen, b, b.live, beliefs[0]!, true, [], {fmt, others: beliefs}).snap.field.weather).toBe('Sun');
+  });
+
+  it('their partner\'s Mega counts for the other one\'s hits too: Mega Charizard Y\'s sun on its turn', () => {
+    const b = setters(['Charizard', 'Incineroar', 'Whimsicott', 'Pelipper', 'Gardevoir', 'Torkoal']);
+    b.megaPlan = {me: null};
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const zard = predictionSnapshot(gen, b, b.live, beliefs[0]!);
+    expect(zard.mega).toMatchObject({counted: true});
+    expect(zard.snap.field.weather).toBe('Sun');
+    const alone = predictionSnapshot(gen, b, b.live, beliefs[1]!);
+    expect(alone.snap.field.weather).toBeUndefined();
+    const withPartner = predictionSnapshot(gen, b, b.live, beliefs[1]!, true, [], {fmt, others: beliefs});
+    expect(withPartner.snap.field.weather).toBe(zard.snap.field.weather);
+  });
+});
+
+describe('theirs coming in, in the what-if (29 Nov: "a swap thingy for the setters from the opponent")', () => {
+  // Theirs: Whimsicott and Incineroar out, Pelipper and Torkoal behind.
+  const vs = () => {
+    const b = createBattle(fmt, SETTERS, ['Whimsicott', 'Incineroar', 'Pelipper', 'Torkoal', 'Gardevoir', 'Kingambit'], 'theirs');
+    b.live.active = {me: [KINGAMBIT, CHARIZARD], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    return b;
+  };
+  const turn = (b: Battle, mine: {in: number; out: number}[], theirs: TheirSwitch[]) =>
+    whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), mine, theirs)!;
+
+  it('their Pelipper in for Incineroar: rain, and it doesn\'t move', () => {
+    const b = vs();
+    const live = turn(b, [], [{in: 2, out: 1, ability: 'Drizzle', speed: 60}]);
+    expect(live.active.opp).toEqual([0, 2]);
+    expect(live.field.weather).toBe('Rain');
+  });
+
+  it('every switch by the Speed of the one going out: the last one\'s weather stays', () => {
+    // Their Whimsicott (fast) goes out before your Kingambit (slow): their rain, then your sun.
+    expect(turn(vs(), [{in: TORK, out: KINGAMBIT}], [{in: 2, out: 0, ability: 'Drizzle', speed: 150}]).field.weather).toBe('Sun');
+    // Their Incineroar slower than your Charizard: your sun, then their rain.
+    expect(turn(vs(), [{in: TORK, out: CHARIZARD}], [{in: 2, out: 1, ability: 'Drizzle', speed: 60}]).field.weather).toBe('Rain');
+  });
+
+  it('a Mega comes after: their Pelipper\'s rain, then your Mega Charizard Y\'s sun', () => {
+    const b = vs();
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const t = {...b, live: turn(b, [], [{in: 2, out: 1, ability: 'Drizzle', speed: 60}])};
+    const pf = predictionSnapshot(gen, t, t.live, beliefs[0]!, true, [], {fmt, others: beliefs});
+    expect(pf.myMegas).toContain(CHARIZARD);
+    expect(pf.snap.field.weather).toBe('Sun');
+  });
+
+  it('none for one of theirs that can\'t come in: on the field, or fainted', () => {
+    const b = vs();
+    expect(whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), [], [{in: 0, out: 1, ability: 'Prankster', speed: 60}])).toBeNull();
+    b.live.mons.opp2 = {...b.live.mons.opp2, hp: 0};
+    expect(whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), [], [{in: 2, out: 1, ability: 'Drizzle', speed: 60}])).toBeNull();
+  });
+});
+
+describe('a Mega of yours, counted or not (1 Dec: "toggle between mega and non-mega to see the damage before I mega")', () => {
+  // A team that names the Mega and its ability, as Champions' team sheets show it.
+  const MEGAS = parseTeam(`Gardevoir-Mega @ Gardevoirite
+Ability: Pixilate
+EVs: 32 SpA / 32 Spe
+Modest Nature
+- Hyper Voice
+- Moonblast
+
+Charizard @ Charizardite Y
+Ability: Drought
+- Heat Wave
+
+Kingambit @ Black Glasses
+Ability: Defiant
+- Iron Head
+
+Pelipper @ Sitrus Berry
+Ability: Drizzle
+- Hurricane`);
+  const vs = () => {
+    const b = createBattle(fmt, MEGAS, ['Kingambit', 'Incineroar', 'Whimsicott', 'Pelipper', 'Gardevoir', 'Torkoal'], 'megas');
+    b.live.active = {me: [0, 2], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    return b;
+  };
+
+  it('as it is, its own ability (not the Mega\'s Pixilate): Hyper Voice is Normal; as Mega, Fairy and stronger', () => {
+    expect(mySpec(gen, fmt, MEGAS[0]).species).toBe('Gardevoir');
+    expect(mySpec(gen, fmt, MEGAS[0]).ability).not.toBe('Pixilate');
+    expect(mySpec(gen, fmt, MEGAS[0], {...createBattle(fmt, MEGAS, ['Kingambit'], 'x').live.mons.me0, mega: true})).toMatchObject({species: 'Gardevoir-Mega', ability: 'Pixilate'});
+    const b = vs();
+    b.megaPlan = {me: null};
+    const plain = myHit(b, 1, 0, 'Hyper Voice');
+    expect(plain.type).toBe('Normal');
+    b.megaPlan = {me: 0};
+    const mega = myHit(b, 1, 0, 'Hyper Voice');
+    expect(mega.type).toBe('Fairy');
+    expect(mega.hi).toBeGreaterThan(plain.hi * 1.2);
+  });
+
+  it('a Charizard named with Drought brings no sun before it Mega Evolves', () => {
+    expect(mySpec(gen, fmt, MEGAS[1]).ability).not.toBe('Drought');
+    const b = vs();
+    b.live.active.me = [2, 3];
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const live = whatIfSnapshot(stateCtx(fmt, gen, b, beliefs), [{in: 1, out: 3}])!;
+    expect(live.field.weather).toBeUndefined();
+  });
+});
+
+describe('Helping Hand counted (1 Dec: "a toggle under them with the helping hand option")', () => {
+  it('their partner\'s hits ×1.5, and yours', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const {snap} = predictionSnapshot(gen, b, b.live, beliefs[0]!);
+    const plain = oppMoveInto(fmt, gen, b, beliefs[0]!, KINGAMBIT, 'Flare Blitz', snap)!;
+    const helped = oppMoveInto(fmt, gen, b, beliefs[0]!, KINGAMBIT, 'Flare Blitz', snap, {helpingHand: true})!;
+    expect(helped.hi / plain.hi).toBeGreaterThan(1.4);
+    expect(helped.hi / plain.hi).toBeLessThan(1.6);
+    const mine = myMoveInto(fmt, gen, b, beliefs[1]!, KINGAMBIT, 'Iron Head', snap)!;
+    const mineHelped = myMoveInto(fmt, gen, b, beliefs[1]!, KINGAMBIT, 'Iron Head', snap, {helpingHand: true})!;
+    expect(mineHelped.hi / mine.hi).toBeGreaterThan(1.4);
+  });
+
+  it("one logged this turn counts without a tap (5 Dec review), not one that failed nor last turn's", () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    const hh = (turn: number, failed = false): ActionEvent => ({
+      kind: 'action', id: `hh${turn}${failed}`, turn, actor: {side: 'opp', slot: 1}, move: 'Helping Hand', hits: [], targets: 1, helpingHand: false,
+      actorTriggers: [], before: b.live, ordered: true, ...(failed ? {failed} : {}),
+    });
+    expect(helpingHandThisTurn({...b, events: [hh(b.turn)]})).toEqual({opp: 1});
+    expect(helpingHandThisTurn({...b, events: [hh(b.turn, true)]})).toEqual({});
+    expect(helpingHandThisTurn({...b, turn: b.turn + 1, events: [hh(b.turn)]})).toEqual({});
+  });
+});
+
+describe('a spread move with one target left (5 Dec review)', () => {
+  it('hits it at full power; Earthquake counts its partner too', () => {
+    const b = battle([KINGAMBIT, CHARIZARD]);
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const {snap} = predictionSnapshot(gen, b, b.live, beliefs[0]!);
+    const both = myMoveInto(fmt, gen, b, beliefs[0]!, CHARIZARD, 'Heat Wave', snap)!;
+    // Whimsicott down: Incineroar alone.
+    const alone = {...snap, mons: {...snap.mons, opp1: {...snap.mons.opp1, hp: 0}}};
+    const one = myMoveInto(fmt, gen, b, beliefs[0]!, CHARIZARD, 'Heat Wave', alone)!;
+    expect(one.hi / both.hi).toBeGreaterThan(1.3);
+    expect(one.hi / both.hi).toBeLessThan(1.37);
+    expect(spreadTargets(gen, fmt, alone, {side: 'me', slot: CHARIZARD}, 'Heat Wave')).toBe(1);
+    expect(spreadTargets(gen, fmt, alone, {side: 'me', slot: KINGAMBIT}, 'Earthquake')).toBe(2);
+    expect(spreadTargets(gen, fmt, snap, {side: 'opp', slot: 0}, 'Rock Slide')).toBe(2);
+  });
+});

@@ -50,8 +50,8 @@ function setup() {
 }
 
 describe("every move in the calc's Champions data", () => {
-  it('is here: 525 moves, the calc and the move table agreeing on each', () => {
-    expect(MOVES.length).toBe(525);
+  it('is here: 535 moves (the calc\'s 525 and Regulation M-D\'s 10), the calc and the move table agreeing on each', () => {
+    expect(MOVES.length).toBe(535);
   });
 
   describe.each(MOVES)('%s', name => {

@@ -16,10 +16,11 @@ import {computeBeliefs} from '../../../engine/posterior';
 import type {ActionEvent, Battle, SideID} from '../../../engine/types';
 import type {MonSummary} from '../../../engine/worker';
 import {hitState} from '../../../engine/likelihood';
-import {maxHPOf} from '../../../engine/state';
+import {inCommand, maxHPOf} from '../../../engine/state';
 import {powerFromHistory} from '../../../engine/power';
-import {turnActions, undo} from '../actions';
+import {stillToMove, turnActions, undo} from '../actions';
 import {readingEvents} from '../ScreenFeed';
+import {fieldTimer} from './messages';
 import {Narrator, type NarratorIO} from './narrator';
 import {parseNarration} from './parse';
 
@@ -330,6 +331,25 @@ describe('a turn read out in order', () => {
     r.read('The opposing Salamence used Rest!', 'The opposing Salamence slept and restored its HP!');
     r.read('The opposing Salamence is fast asleep.', 'The opposing Salamence woke up!');
     expect(r.b.live.mons.opp0.status).toBe('');
+  });
+
+  it('"…cannot use Fake Out!" after its "used" line: stopped (Armor Tail), not a turn of its own; Taunt\'s line still is one', () => {
+    const r = rig({me: [1, 2], opp: [0, 2]});
+    r.read(
+      'The opposing Rillaboom used Fake Out!',
+      // Run together as the reader gave it (5 Dec).
+      'The opposing Rillaboom cannot use FakeOut!',
+      'Incineroar used Knock Off!',
+      'The opposing Salamence 70',
+    );
+    r.n.commit();
+    expect(r.b.turn).toBe(1);
+    const [fake, knock] = turnActions(r.b, 1);
+    expect(fake).toMatchObject({move: 'Fake Out', failed: true, hits: []});
+    expect(knock.hits).toEqual([expect.objectContaining({target: {side: 'opp', slot: 0}, hpAfter: 70})]);
+    // Rillaboom's move this turn is over; Taunt keeping it from Protect is its next turn.
+    r.read("The opposing Rillaboom can't use Protect after the taunt!");
+    expect(r.b.turn).toBe(2);
   });
 
   it('a move that failed, the number of hits, an item knocked off, one that failed to affect', () => {
@@ -741,6 +761,36 @@ describe('a turn as the game writes it', () => {
     expect(turnActions(r.b).find(a => a.move === 'Fake Out')?.hits).toEqual([]);
   });
 
+  it('Final Gambit into a Protect: its user stays in; landed, it faints (3 Dec: one into a Protect fainted Staraptor)', () => {
+    const team = parseTeam(`Staraptor @ Choice Scarf
+Ability: Intimidate
+EVs: 32 HP / 32 Atk / 2 Spe
+Jolly Nature
+- Final Gambit
+- Brave Bird
+- Close Combat
+- U-turn
+
+Incineroar @ Sitrus Berry
+Ability: Intimidate
+EVs: 32 HP / 10 Def / 24 SpD
+Careful Nature
+- Fake Out
+- Knock Off
+- Parting Shot
+- Snarl`);
+    // Its power is listed as 0 (its damage is its user's HP): it was taken for a status move, which "worked".
+    const r = rig({me: [0, 1], opp: [0, 1]}, {team});
+    r.read('The opposing Salamence used Protect!', 'The opposing Salamence protected itself!', 'Staraptor used Final Gambit!',
+      'The opposing Salamence protected itself!');
+    expect(r.n.commit()).toMatch(/Final Gambit → Salamence protected$/);
+    expect(r.b.live.mons.me0.hp).toBeGreaterThan(0);
+    const hit = rig({me: [0, 1], opp: [0, 1]}, {team});
+    hit.read('Staraptor used Final Gambit!', 'Kingambit 20%');
+    hit.n.commit();
+    expect(hit.b.live.mons.me0.hp).toBe(0);
+  });
+
   it('a Mega with an X and a Y, neither said: logged as Mega, not as the likelier one', () => {
     const forme = (line: string) => {
       const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Charizard', 'Kingambit', 'Rillaboom', 'Clefable']});
@@ -805,6 +855,24 @@ describe('the game\'s text as read off the screen (2 Oct)', () => {
     const s = rig({me: [1, 2], opp: [0, 1]});
     s.read('The opposing Salamence used Dragon Claw on Incineroar!', "Incineroar's Sitrus Berry", 'Incineroar had its HP restored.');
     expect(s.b.events.some(e => e.kind === 'endTurn')).toBe(false);
+  });
+
+  it('an ability taking the move in (Flash Fire): no effect on it, its HP after not the hit, and its boost on', () => {
+    // 3 Dec: a Heat Wave into a Flash Fire Heatran was logged as a hit to 78%, the Grassy Terrain heal caught rising.
+    const lines = (popup: boolean) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Arcanine', 'Kingambit', 'Rillaboom', 'Clefable']});
+      r.read('Charizard used Heat Wave!', 'The opposing Kingambit protected itself!', ...(popup ? ["their Arcanine's Flash Fire"] : []),
+        "The power of the opposing Arcanine's Fire-type moves rose!");
+      r.n.feed([{kind: 'hp', mon: {side: 'opp', slot: 0}, value: 78}]);
+      r.read('The opposing Arcanine had its HP restored.');
+      return r;
+    };
+    for (const popup of [true, false]) {
+      const r = lines(popup);
+      const hits = turnActions(r.b, 1).find(a => a.move === 'Heat Wave')!.hits;
+      expect(hits.find(h => h.target.slot === 0), `pop-up read: ${popup}`).toMatchObject({noEffect: true});
+      expect(r.b.live.mons.opp0.abilityOn, `pop-up read: ${popup}`).toBe(true);
+    }
   });
 
   it('"…flinched and couldn\'t move!" straight after a Fake Out with no target said: whom it hit', () => {
@@ -1365,6 +1433,12 @@ describe('words the reader ran together (8 Oct)', () => {
     expect(events('Kimwithdrew Salamence!')).toEqual([expect.objectContaining({kind: 'withdraw', mon: {side: 'opp', slot: 0}})]);
   });
 
+  it('a stat and its change run together: "…\'s Sp. Atkfell!" (5 Dec), "…\'s Attackrose sharply!"', () => {
+    expect(events("The opposing Salamence's Sp. Atkfell!")).toEqual([{kind: 'stat', mon: {side: 'opp', slot: 0}, boosts: {spa: -1}}]);
+    expect(events("The opposing Salamence's Attackrose sharply!")).toEqual([{kind: 'stat', mon: {side: 'opp', slot: 0}, boosts: {atk: 2}}]);
+    expect(events("The opposing Salamence's Speed harshlyfell!")).toEqual([{kind: 'stat', mon: {side: 'opp', slot: 0}, boosts: {spe: -2}}]);
+  });
+
   it('a name never is (Moonblast, Overheat), nor a word it can\'t wholly take apart', () => {
     expect(events('The opposing Salamence used Moonblast!')).toEqual([{kind: 'use', actor: {side: 'opp', slot: 0}, move: 'Moonblast'}]);
     expect(events('The opposing Salamence used Overheat!')).toEqual([{kind: 'use', actor: {side: 'opp', slot: 0}, move: 'Overheat'}]);
@@ -1581,5 +1655,161 @@ describe('moves met in no game yet (9 Nov)', () => {
     const [snorlax, kingambit] = computeBeliefs(doublesFmt, r.b).mons;
     expect(snorlax!.moves.find(m => m.name === 'Body Slam')?.p).toBeCloseTo(1);
     expect(kingambit!.moves.find(m => m.name === 'Body Slam')?.p ?? 0).toBeLessThan(0.5);
+  });
+});
+
+describe('a seed going off (28 Nov: a Gliscor counted at +2 Sp. Def)', () => {
+  const seeded = TEAM.map(s => (s.species === 'Metagross' ? {...s, item: 'Psychic Seed'} : s));
+
+  it('its stat up in its terrain: the stage counted, and the seed used up (the calc would count it again)', () => {
+    const r = rig({me: [3, 1], opp: [0, 1]}, {team: seeded});
+    r.b.live.field.terrain = 'Psychic';
+    r.read("Metagross's Sp. Def rose!");
+    expect(r.boosts('me3').spd).toBe(1);
+    expect(r.b.live.mons.me3.itemGone).toBe(true);
+  });
+
+  it('not another item, nor the other terrain\'s stat', () => {
+    const r = rig({me: [3, 1], opp: [0, 1]});
+    r.b.live.field.terrain = 'Psychic';
+    r.read("Metagross's Sp. Def rose!");
+    expect(r.boosts('me3').spd).toBe(1);
+    expect(r.b.live.mons.me3.itemGone).toBeFalsy();
+    const g = rig({me: [3, 1], opp: [0, 1]}, {team: seeded});
+    g.b.live.field.terrain = 'Grassy';
+    g.read("Metagross's Sp. Def rose!");
+    expect(g.b.live.mons.me3.itemGone).toBeFalsy();
+  });
+});
+
+describe('the 3–5 Dec games (review, 6 Dec)', () => {
+  it('a name spelled out exactly is that one, though another of the team sounds alike (Hatterene, Heatran)', () => {
+    const r = rig({me: [0, 1], opp: [null, null]}, {preview: ['Araquanid', 'Hatterene', 'Indeedee-F', 'Heatran']});
+    r.read('Kim sent out Araquanid and Hatterene!');
+    expect(r.b.live.active.opp).toEqual([0, 1]);
+    r.read('The opposing Hatterene used Dazzling Gleam!');
+    r.n.commit();
+    expect(turnActions(r.b).map(a => [a.actor, a.move])).toEqual([[{side: 'opp', slot: 1}, 'Dazzling Gleam']]);
+    expect(parseNarration('Kim withdrew Hatterene!', {battle: r.b, gen, mons: undefined})).toEqual([expect.objectContaining({kind: 'withdraw', mon: {side: 'opp', slot: 1}})]);
+    expect(parseNarration('Kim withdrew Heatran!', {battle: r.b, gen, mons: undefined})).toEqual([expect.objectContaining({kind: 'withdraw', mon: {side: 'opp', slot: 3}})]);
+  });
+
+  it("one of yours using a move its saved set lacks: logged all the same, and said once (a Regieleki's Volt Switch)", () => {
+    const r = rig({me: [0, 1], opp: [0, 1]});
+    r.read('Incineroar used Flare Blitz!');
+    r.n.commit();
+    expect(turnActions(r.b).map(a => [a.actor, a.move])).toEqual([[{side: 'me', slot: 1}, 'Flare Blitz']]);
+    const told = () => r.notes.filter(n => /not in your saved set/.test(n ?? ''));
+    expect(told()).toEqual([expect.stringMatching(/Incineroar · Flare Blitz: not in your saved set/)]);
+    r.n.feed([{kind: 'endTurn'}]);
+    r.read('Incineroar used Flare Blitz!', 'Charizard used Heat Wave!');
+    r.n.commit();
+    expect(turnActions(r.b).map(a => a.move)).toEqual(['Flare Blitz', 'Heat Wave']);
+    expect(told()).toHaveLength(1);
+    // Its own moves first, read loosely as ever; a word that's no move at all isn't one.
+    expect(events('Incineroar used Fake Ou!')).toEqual([{kind: 'use', actor: {side: 'me', slot: 1}, move: 'Fake Out'}]);
+    expect(events('Incineroar used Flare Blitz!')).toEqual([{kind: 'use', actor: {side: 'me', slot: 1}, move: 'Flare Blitz'}]);
+  });
+
+  it(`Commander: the Dondozo's five stats up by two, though its long line was read cut after "rose" (2 and 5 Dec)`, () => {
+    const lines = [
+      "their Tatsugiri's Commander",
+      "The opposing Tatsugiri was swallowed by Dondozo and became Dondozo's",
+      "The opposing Dondozo's Attack, Defense, Sp. Atk, Sp. Def, and Speed rose",
+    ];
+    const two = {atk: 2, def: 2, spa: 2, spd: 2, spe: 2};
+    const r = rig({me: [0, 1], opp: [null, null]}, {preview: ['Tatsugiri-Droopy', 'Dondozo', 'Rillaboom', 'Kingambit']});
+    r.read('Kim sent out Tatsugiri and Dondozo!', ...lines);
+    expect(r.b.live.active.opp).toEqual([0, 1]);
+    expect(r.boosts('opp1')).toEqual(two);
+    expect(r.notes.filter(n => /Commander/.test(n ?? ''))).toHaveLength(1);
+    // Inside it, the Tatsugiri neither moves nor can be hit: a move at "Tatsugiri or Dondozo" is at the Dondozo.
+    expect(inCommand(r.b.live, {side: 'opp', slot: 0})).toBe(true);
+    expect(stillToMove(r.b)).not.toContainEqual({side: 'opp', slot: 0});
+    r.read('Incineroar used Knock Off!');
+    expect(r.n.commit()).toMatch(/Knock Off → Dondozo/);
+    // Out again once the Dondozo faints.
+    r.b.live.mons.opp1.hp = 0;
+    expect(inCommand(r.b.live, {side: 'opp', slot: 0})).toBe(false);
+    // Read whole, the same; its line alone (the pop-up missed) is enough.
+    const w = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Tatsugiri-Droopy', 'Dondozo', 'Rillaboom', 'Kingambit']});
+    w.read(lines[1], "The opposing Dondozo's Attack, Defense, Sp. Atk, Sp. Def, and Speed rose sharply!");
+    expect(w.boosts('opp1')).toEqual(two);
+    // Not without it: all five up by one is that (Ancient Power and the like).
+    const o = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Tatsugiri-Droopy', 'Dondozo', 'Rillaboom', 'Kingambit']});
+    o.read("The opposing Dondozo's Attack, Defense, Sp. Atk, Sp. Def, and Speed rose!");
+    expect(o.boosts('opp1')).toEqual({atk: 1, def: 1, spa: 1, spd: 1, spe: 1});
+  });
+
+  it('"…couldn’t fully protect itself and got hurt!" (Piercing Drill): a hit through its Protect, its HP kept, no evidence', () => {
+    const r = rig({me: [3, 1], opp: [0, 1]});
+    r.read('Metagross used Protect!', 'Metagross protected itself!');
+    r.read('The opposing Kingambit used Iron Head!', "It's not very effective on Metagross...", "their Kingambit's Piercing Drill");
+    r.read("Metagross couldn't fully protect itself and got hurt!", 'Metagross 100');
+    r.n.commit();
+    const hit = turnActions(r.b).find(a => a.move === 'Iron Head')!.hits;
+    expect(hit).toEqual([expect.objectContaining({target: {side: 'me', slot: 3}, hpAfter: 100, pierced: true})]);
+    expect(hit[0].unread).toBeUndefined();
+    expect(r.b.live.mons.me3.hp).toBe(100);
+  });
+
+  it("Emergency Exit's pop-up: the one sent out next takes its place", () => {
+    const r = rig({me: [2, 3], opp: [0, 1]});
+    r.read('The opposing Salamence used Rock Slide!', "Metagross's Emergency Exit", 'Go! Charizard!');
+    expect(r.b.live.active.me).toEqual([2, 0]);
+    expect(r.notes.some(n => /tap which one/.test(n ?? ''))).toBe(false);
+  });
+
+  it("the move-select screen's first field timer puts the log's right: up if missed, turns left, of how many", () => {
+    expect(fieldTimer('Grassy Terrain4/5')).toEqual({news: {what: 'terrain', value: 'Grassy'}, label: 'Grassy Terrain', left: 4, total: 5});
+    expect(fieldTimer('TrickRoom3/5')).toMatchObject({news: {what: 'trickRoom', value: true}, left: 3, total: 5});
+    expect(fieldTimer('Reflect:4/8')).toMatchObject({side: 'reflect', left: 4, total: 8});
+    expect(fieldTimer('Harsh Sunlight4')).toBeNull();
+    expect(fieldTimer('Harsh Sunlight')).toBeNull();
+    const r = rig({me: [3, 1], opp: [0, 1]});
+    const select = (field: string) => r.notes.push(...(r.n.feed(readingEvents(r.b, gen, () => undefined, {kind: 'command', field})) as string[]));
+    r.read('Metagross used Trick Room!', 'Metagross twisted the dimensions!');
+    select('TrickRoom4/5');
+    expect(r.b.live.field.turns?.trickRoom).toBe(4);
+    expect(r.notes.some(n => /as the game counts/.test(n ?? ''))).toBe(false);
+    // A turn the log took one too many for (as 5 Dec's had): 2 left by the log at the next, 3 by the game.
+    r.read('Metagross used Protect!');
+    r.n.feed([{kind: 'endTurn'}]);
+    r.read('Incineroar used Fake Out!');
+    select('TrickRoom3/5');
+    expect(r.b.live.field.turns?.trickRoom).toBe(3);
+    expect(r.notes).toContainEqual(expect.stringMatching(/Trick Room: 3 turns left, as the game counts/));
+    // Read again (the screen's still up), nothing more; a terrain the log missed is put up.
+    const n = r.notes.length;
+    select('TrickRoom3/5');
+    expect(r.notes.length).toBe(n);
+    select('Psychic Terrain4/5');
+    expect(r.b.live.field.terrain).toBe('Psychic');
+    expect(r.b.live.field.turns?.terrain).toBe(4);
+    // Their Reflect, set with its item unknown ("3 or 6"): 8 turns, so Light Clay, and its count exact.
+    r.read('The opposing Salamence used Reflect!', 'Reflect made the opposing team stronger against physical moves!');
+    r.n.commit();
+    expect(r.b.live.field.mayLast?.['opp.reflect']).toMatchObject({slot: 0, item: 'Light Clay'});
+    r.n.feed([{kind: 'endTurn'}]);
+    select('Reflect7/8');
+    expect(r.b.live.field.turns?.['opp.reflect']).toBe(7);
+    expect(r.b.live.field.mayLast?.['opp.reflect']).toBeUndefined();
+    expect(r.b.events).toContainEqual(expect.objectContaining({kind: 'reveal', mon: {side: 'opp', slot: 0}, what: 'item', value: 'Light Clay'}));
+  });
+});
+
+describe('the 7 Dec night games (review)', () => {
+  it("a move spelled out in full, though one its name starts with is likelier (Farigiraf's Psychic Noise, not Psychic)", () => {
+    const b = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Farigiraf', 'Kingambit', 'Rillaboom', 'Clefable']}).b;
+    // As the beliefs had it: Psychic on its sets, Psychic Noise not.
+    const mons = [{moves: [{name: 'Psychic', p: 0.4}, {name: 'Trick Room', p: 0.9}]}, null, null, null] as unknown as MonSummary[];
+    const use = (text: string) => parseNarration(text, {battle: b, gen, mons}).filter(e => e.kind === 'use');
+    expect(use('The opposing Farigiraf used Psychic Noise!')).toEqual([{kind: 'use', actor: {side: 'opp', slot: 0}, move: 'Psychic Noise'}]);
+    expect(use('The opposing Farigiraf used Psychic!')).toEqual([{kind: 'use', actor: {side: 'opp', slot: 0}, move: 'Psychic'}]);
+    // Yours the same: a move of your set's that another's name starts with.
+    const team = parseTeam('Farigiraf @ Sitrus Berry\nAbility: Armor Tail\n- Psychic\n- Trick Room\n- Protect\n- Helping Hand');
+    const mine = rig({me: [0, null], opp: [0, 1]}, {team}).b;
+    expect(parseNarration('Farigiraf used Psychic Noise!', {battle: mine, gen, mons: undefined}).filter(e => e.kind === 'use'))
+      .toEqual([{kind: 'use', actor: {side: 'me', slot: 0}, move: 'Psychic Noise'}]);
   });
 });

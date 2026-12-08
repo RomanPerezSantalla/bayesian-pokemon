@@ -2,11 +2,14 @@
  * Their six as read off team preview can be wrong (an icon taken for another of the same colours): the battle's text
  * naming one of theirs that isn't among them says so. Later says wins: it goes in place of one the battle hasn't shown
  * yet (one read as possibly it, else one of its types, else one not read surely, else any), and the line is then
- * read again with it there. A battle that knows fewer than six of theirs (team preview missed) adds it instead.
+ * read again with it there. Where team preview's type symbols and gender marks were kept (Battle.oppLooks), only a
+ * slot they fit will do, if one does (a name read in an HP box, none: 2 Dec, a Heatran's box read as "Torkoal" put a
+ * Torkoal in place of their Greninja). A battle that knows fewer than six of theirs (team preview missed) adds it instead.
  */
-import {toID, writtenName, type Gen} from '../../../data/dex';
+import {species as dexSpecies, toID, writtenName, type Gen} from '../../../data/dex';
 import {defaultCondition} from '../../../engine/likelihood';
 import type {Battle, MonRef} from '../../../engine/types';
+import {genderCost, typeCost, type IconEntry, type TypeName} from '../../../screen/preview';
 import {norm, rankAt, squash, type Named} from './text';
 
 /** A name read this alike to a species' is it… */
@@ -33,9 +36,11 @@ export function seenTheirs(b: Battle): Set<number> {
 
 /**
  * One of theirs named in a line of the game's text ("The opposing Raichu used…", "Kim sent out Raichu and Sylveon!")
- * that isn't among their six: the species, and the slot it must be instead. `species`: every species there is.
+ * that isn't among their six: the species, and the slot it must be instead. `species`: every species there is;
+ * `strict`: only in a slot whose type symbols and gender mark fit it (a name read in an HP box, a word or two misread
+ * more easily than a line).
  */
-export function misread(b: Battle, gen: Gen, species: readonly string[], text: string): {slot: number; name: string} | null {
+export function misread(b: Battle, gen: Gen, species: readonly string[], text: string, strict = false): {slot: number; name: string} | null {
   const words = norm(text).split(' ').filter(Boolean);
   const at: number[] = [];
   words.forEach((w, i) => {
@@ -59,35 +64,63 @@ export function misread(b: Battle, gen: Gen, species: readonly string[], text: s
     if (!top || top.score < SURE || theirs.has(top.value)) continue;
     const near = rankAt(words, i, six)[0];
     if (near && top.score - near.score < AHEAD) continue;
-    const slot = slotFor(b, gen, speciesOf(gen, species, top.value), base);
+    const slot = slotFor(b, gen, formesOf(gen, species, top.value), base, strict);
     if (slot) return slot;
   }
   return null;
 }
 
-/** The species a name as written is: itself where it's one ("Ninetales"), else its forme that is (Floette-Eternal), not a Mega. */
-function speciesOf(gen: Gen, species: readonly string[], name: string): string {
-  if (gen.species.get(toID(name))) return name;
-  return species.find(s => writtenName(gen, s) === name && !/-(Mega|Gmax)/.test(s)) ?? name;
+/**
+ * The species a name as written can be, likeliest first: itself where it's one ("Ninetales"), else its forme that is
+ * (Floette-Eternal); then its other formes written so ("Rotom" for Rotom-Wash), not a Mega.
+ */
+function formesOf(gen: Gen, species: readonly string[], name: string): string[] {
+  const formes = species.filter(s => writtenName(gen, s) === name && !/-(Mega|Gmax)/.test(s));
+  const first = gen.species.get(toID(name)) ? name : formes[0] ?? name;
+  return [first, ...formes.filter(s => s !== first)];
 }
 
-/** Where one named that isn't among their six goes (see the top), as which forme. */
-function slotFor(b: Battle, gen: Gen, name: string, base: (n: string) => string): {slot: number; name: string} | null {
+/**
+ * How badly a species fits the type symbols and gender mark team preview showed in their slot `k` (preview.ts's
+ * typeCost and genderCost: under 1, it could be the one there); 0 where none were kept.
+ */
+export function fitCost(b: Battle, gen: Gen, k: number, name: string): number {
+  const look = b.oppLooks?.[k];
+  const sp = look && dexSpecies(gen, name);
+  if (!look || !sp) return 0;
+  return typeCost(look, sp.types as TypeName[]) + genderCost(look.gender, (sp.gender ?? '') as IconEntry['gender']);
+}
+
+/** Slots this much worse a fit than the best are passed over for it (Dark's symbol and Ghost's are near: under 1 apart). */
+const FIT_BY = 0.5;
+
+/** Where one named that isn't among their six goes (see the top), as which of the formes it can be (`formes`, likeliest first). */
+function slotFor(b: Battle, gen: Gen, formes: readonly string[], base: (n: string) => string, strict: boolean): {slot: number; name: string} | null {
+  const name = formes[0];
   // Not all six known: one more of them.
   if (b.oppPreview.length < 6) return {slot: b.oppPreview.length, name};
   const seen = seenTheirs(b);
-  const open = b.oppPreview.map((_, k) => k).filter(k => !seen.has(k));
+  // Each slot not shown yet, with the forme its symbols fit best and how well.
+  const unseen = b.oppPreview.map((_, k) => k).filter(k => !seen.has(k)).map(k => {
+    const fits = formes.map(f => ({f, cost: fitCost(b, gen, k, f)})).sort((x, y) => x.cost - y.cost);
+    return {k, name: fits[0].f, cost: fits[0].cost};
+  });
+  // Those its symbols fit, if any, the best of them; else, from a line of text, any (the symbols were misread).
+  const fitting = unseen.filter(s => s.cost < 1);
+  if (!fitting.length && strict) return null;
+  const best = Math.min(...fitting.map(s => s.cost));
+  const open = fitting.length ? fitting.filter(s => s.cost <= best + FIT_BY) : unseen.map(s => ({...s, name}));
   if (!open.length) return null;
   // Read as possibly it: the forme it was read as.
-  for (const k of open) {
-    const alt = b.oppRead?.[k]?.alts.find(a => base(a) === base(name));
-    if (alt) return {slot: k, name: alt};
+  for (const s of open) {
+    const alt = b.oppRead?.[s.k]?.alts.find(a => base(a) === base(name) && (!fitting.length || fitCost(b, gen, s.k, a) < 1));
+    if (alt) return {slot: s.k, name: alt};
   }
   const types = (n: string) => gen.species.get(toID(n))?.types.join('/') ?? '';
-  const k = open.find(j => types(b.oppPreview[j]) === types(name))
-    ?? open.find(j => b.oppRead?.[j] && !b.oppRead[j].sure)
+  const s = open.find(x => types(b.oppPreview[x.k]) === types(x.name))
+    ?? open.find(x => b.oppRead?.[x.k] && !b.oppRead[x.k].sure)
     ?? open[0];
-  return {slot: k, name};
+  return {slot: s.k, name: s.name};
 }
 
 /** The battle with one of their six put right (or, one past those known, added). */

@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
-import {STAT_LABELS, type BoostID, type Gen} from '../../data/dex';
+import {STAT_LABELS, type Gen} from '../../data/dex';
 import type {FormatData} from '../../data/format';
 import {myPoolOf} from '../../engine/battle';
 import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
 import {maxHPOf, type StateCtx} from '../../engine/state';
-import type {InferResult, SwitchIns} from '../../engine/worker';
+import type {Helping, InferResult, MatchupMatrix, SwitchIns, TrickRoomCounters, WhatIf} from '../../engine/worker';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type BattleEvent, type FieldCondition, type MonCondition, type MonRef, type SideID,
   type Weather,
@@ -23,26 +23,16 @@ import {pendingChecks} from './checks';
 import {nextToMove} from './order';
 import {SpeedOrder} from './visuals';
 import {theirBench, type Candidate} from './bench';
-import {Board, useBoardLayout} from './Board';
+import {Board} from './Board';
+import {BOOSTS, FieldNow, OrderStrip, STATUS_LABEL, turnsLeft, useViewMode} from './Glance';
 import {headline, Intel} from './Intel';
 import {LeadsPanel, useLeads} from './Leads';
+import {Matchups} from './Matchups';
+import {WatchFor} from './WatchFor';
 import {monLabel, oppSpecies} from './names';
 import {ScreenFeed} from './ScreenFeed';
 
 type Update = (fn: (b: Battle) => Battle) => void;
-const STATUS_LABEL: Record<string, string> = {brn: 'BRN', par: 'PAR', psn: 'PSN', tox: 'TOX', slp: 'SLP', frz: 'FRZ'};
-const BOOSTS: BoostID[] = ['atk', 'def', 'spa', 'spd', 'spe'];
-
-/**
- * Turns left, where known: " 3"; " 2 or 5" for one of theirs whose setter may hold what makes it last 8 (Light Clay, a
- * rock, Terrain Extender); " 3?" once it's past 5 turns that way, until the game shows which.
- */
-function turnsLeft(f: FieldCondition, key: string): string {
-  const n = f.turns?.[key];
-  if (!n) return '';
-  const m = f.mayLast?.[key];
-  return m ? (m.past ? ` ${n}?` : ` ${n} or ${n + 3}`) : ` ${n}`;
-}
 
 /** A timed effect taken off by hand: its timer, and what may have stretched it, with it. */
 function untimed(f: FieldCondition, key: string) {
@@ -439,12 +429,21 @@ export function BattleScreen({battleId}: {battleId: string}) {
   // Theirs that may come in this turn: the board's switch-ins.
   const table = useLeads(fmt?.gameType === 'doubles');
   const candidates = battle && fmt ? theirBench(battle, fmt.bring, table) : [];
-  const {result, switchIns} = useInference(fmt, battle, [...activeOpp, intelSlot], candidates.map(c => c.slot));
+  // The board's what-if: for this turn as it stands, gone once the turn moves on or someone comes in or goes.
+  const [whatIf, setWhatIf] = useState<WhatIf | null>(null);
+  // Helping Hand counted for one side's partner (the board's HH switch): a choice of this turn too.
+  const [helping, setHelping] = useState<Helping | null>(null);
+  const turnKey = battle ? `${battle.id}|${battle.turn}|${battle.live.active.me.join(',')}|${battle.live.active.opp.join(',')}` : '';
+  useEffect(() => {
+    setWhatIf(null);
+    setHelping(null);
+  }, [turnKey]);
+  const {result, switchIns, trickRoom, matrix, stale, failure} = useInference(fmt, battle, [...activeOpp, intelSlot], candidates.map(c => c.slot), whatIf, helping);
 
   if (!battle) return <div className="panel empty">{listed ? 'Loading battle…' : 'Battle not found.'}</div>;
   if (error) return <div className="panel empty bad">Couldn't load data: {error}</div>;
   if (!fmt || !gen) return <div className="panel empty">Loading ladder data…</div>;
-  return <Loaded {...{fmt, gen, battle, result, switchIns, candidates, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel}}
+  return <Loaded {...{fmt, gen, battle, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp: pickOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping}}
     update={fn => updateBattle(battle.id, fn)}
     onDelete={() => {
       if (confirm('Delete this battle?')) {
@@ -454,8 +453,11 @@ export function BattleScreen({battleId}: {battleId: string}) {
     }} />;
 }
 
-function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, update, onDelete}: {
-  fmt: FormatData; gen: Gen; battle: Battle; result: InferResult | null; switchIns: SwitchIns | null; candidates: Candidate[];
+function Loaded({fmt, gen, battle, result, switchIns, trickRoom, matrix, stale, failure, candidates, actor, setActor, intelSlot, setFocusOpp, benchPick, setBenchPick, panel, setPanel, whatIf, setWhatIf, helping, setHelping, update, onDelete}: {
+  fmt: FormatData; gen: Gen; battle: Battle; result: InferResult | null; switchIns: SwitchIns | null; trickRoom: TrickRoomCounters | null; matrix: MatchupMatrix | null; candidates: Candidate[];
+  stale: boolean; failure: string | null;
+  whatIf: WhatIf | null; setWhatIf(w: WhatIf | null): void;
+  helping: Helping | null; setHelping(h: Helping | null): void;
   actor: MonRef | null; setActor(r: MonRef | null): void;
   intelSlot: number; setFocusOpp(s: number): void;
   benchPick: {side: SideID; position?: number; slot?: number} | null; setBenchPick(p: {side: SideID; position?: number; slot?: number} | null): void;
@@ -463,9 +465,18 @@ function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActo
   update: Update; onDelete(): void;
 }) {
   const ctx = stateCtx(fmt, gen, battle, result?.mons);
-  // The matrix view: the order and the board side by side, the rest put away (the screen reader goes on all the same).
-  const [layout, setLayout] = useBoardLayout();
-  const matrix = layout === 'side';
+  // The basic view (the default): the turn order and what's up on the field, big, over the board side by side; the
+  // rest (the tiles with their HP, the log, the Intel panel's sets and spreads) in the full view, a tap or M away. The
+  // screen reader goes on in either.
+  const [view, setView] = useViewMode(battle.id);
+  const basic = view === 'basic';
+  const toggleView = () => setView(basic ? 'full' : 'basic');
+  // With a what-if shown, those it takes out don't move (those it brings in aren't on the field yet).
+  const whatIfOut: MonRef[] = [
+    ...(result?.whatIf?.switches ?? []).map(w => ({side: 'me' as const, slot: w.out})),
+    ...(result?.whatIf?.theirs ?? []).map(w => ({side: 'opp' as const, slot: w.out})),
+  ];
+  const sidesOut = (['me', 'opp'] as const).every(side => battle.live.active[side].some(s => s !== null));
   const run = (fn: (b: Battle, c: StateCtx) => Battle) => update(b => fn(b, stateCtx(fmt, gen, b, result?.mons)));
   const undoLast = () => {
     const last = battle.events[battle.events.length - 1];
@@ -516,7 +527,7 @@ function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActo
     }
     if (k === 'm') {
       e.preventDefault();
-      setLayout(matrix ? 'stack' : 'side');
+      toggleView();
       return;
     }
     if (k === 'e') {
@@ -561,8 +572,20 @@ function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActo
   };
 
   return (
-    <div className={`bt${matrix ? ' matrix' : ''}`}>
+    <div className={`bt${basic ? ' basic' : ''}`}>
       <div className="bt-main">
+        {stale && (
+          <div className="banner warn row" role="alert">
+            <span style={{flex: 1, minWidth: 0}}>
+              The app was updated after this page opened, so its calculations can't start. Reload the page to carry on: the
+              battle stays as it is (then Capture game again).
+            </span>
+            <button className="btn sm" onClick={() => location.reload()}>Reload</button>
+          </div>
+        )}
+        {!stale && failure && !result && (
+          <div className="banner warn" role="alert">Couldn't work out this battle: {failure}</div>
+        )}
         <div className="bt-head">
           <span className="turn">T{battle.turn}</span>
           <button className={`btn primary sm${everyoneMoved(battle) ? ' ready' : ''}`} onClick={() => {
@@ -570,26 +593,46 @@ function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActo
             tick();
           }}>End turn</button>
           <button className="btn sm" disabled={!battle.events.length} onClick={undoLast} title="Undo the last entry">↶ Undo</button>
-          <Pills battle={battle} update={update} />
+          {!basic && <div className="bt-pills"><Pills battle={battle} update={update} /></div>}
+          <button className="btn sm view-toggle" onClick={toggleView}
+            title={basic ? 'Everything: the HP left, the log, their sets and spreads (M)' : 'Just the order, the field and the board (M)'}>
+            {basic ? 'Details ▸' : '◂ Basic'}
+          </button>
         </div>
+        <WatchFor gen={gen} fmt={fmt} battle={battle} result={result} trickRoom={trickRoom} />
+        {/* In the basic view it sits under the board (the stylesheet moves it), the same component so it reads on. */}
         <ScreenFeed battleId={battle.id} gen={gen} result={result} run={run} ctxFor={b => stateCtx(fmt, gen, b, result?.mons)}
           onAskSwitch={(side, slot) => setBenchPick({side, slot})} onLogged={tick} />
 
         <ChecksPanel battle={battle} result={result} ctx={ctx} run={run} />
-        {!matrix && (
+        {basic ? (
+          // Before both sides are out, there's no order nor board to show: their likely leads instead.
+          sidesOut ? (
+            <div className="glance">
+              <OrderStrip gen={gen} battle={battle} result={result} skip={whatIfOut} onPick={tap} />
+              <FieldNow battle={battle} />
+            </div>
+          ) : (
+            <>
+              <LeadsPanel battle={battle} />
+              <Matchups gen={gen} battle={battle} pool={myPoolOf(battle, fmt.bring)} matrix={matrix} />
+            </>
+          )
+        ) : (
           <>
             <LeadsPanel battle={battle} />
+            <Matchups gen={gen} battle={battle} pool={myPoolOf(battle, fmt.bring)} matrix={matrix} />
             <Side gen={gen} battle={battle} result={result} ctx={ctx} side="opp" selected={actor}
               onTap={tap} onEmpty={pos => setBenchPick({side: 'opp', position: pos})} onBench={slot => onBench('opp', slot)} />
             <FieldStrip battle={battle} />
             <Side gen={gen} battle={battle} result={result} ctx={ctx} side="me" selected={actor}
               onTap={tap} onEmpty={pos => setBenchPick({side: 'me', position: pos})} onBench={slot => onBench('me', slot)} />
+            <SpeedOrder battle={battle} result={result} skip={whatIfOut} />
           </>
         )}
-        <SpeedOrder battle={battle} result={result} />
         <Board gen={gen} fmt={fmt} battle={battle} result={result} switchIns={switchIns} candidates={candidates}
-          layout={layout} onLayout={setLayout} onMegaPlan={plan => update(b => ({...b, megaPlan: plan}))} />
-        <div className="note kbd-hint">Keys: Q W their Pokémon · A S yours · E end turn · Ctrl+Z undo · M side by side or back</div>
+          layout={basic ? 'side' : 'stack'} onMegaPlan={plan => update(b => ({...b, megaPlan: plan}))} whatIf={whatIf} onWhatIf={setWhatIf} helping={helping} onHelping={setHelping} />
+        <div className="note kbd-hint">Keys: Q W their Pokémon · A S yours · E end turn · Ctrl+Z undo · M {basic ? 'details' : 'basic view'}</div>
 
         {benchPick && !(benchPick.slot !== undefined && battle.live.active[benchPick.side].includes(benchPick.slot)) && (
           <div className="panel col">
@@ -654,18 +697,18 @@ function Loaded({fmt, gen, battle, result, switchIns, candidates, actor, setActo
           />
         )}
 
-        {!matrix && <div className="tabs">
+        {!basic && <div className="tabs">
           <button className={`mobile-only${panel === 'intel' ? ' on' : ''}`} onClick={() => setPanel('intel')}>Intel</button>
           <button className={panel === 'log' || panel === 'intel' ? 'desktop-on' + (panel === 'log' ? ' on' : '') : ''} onClick={() => setPanel('log')}>Log ({battle.events.length})</button>
           <button className={panel === 'settings' ? 'on' : ''} onClick={() => setPanel('settings')}>Settings</button>
         </div>}
-        {!matrix && (panel === 'log' || panel === 'intel') && (
+        {!basic && (panel === 'log' || panel === 'intel') && (
           <div className={panel === 'intel' ? 'desktop-only' : ''}><Log battle={battle} result={result} run={run} update={update} /></div>
         )}
-        {!matrix && panel === 'settings' && <Settings battle={battle} update={update} onDelete={onDelete} />}
-        {!matrix && panel === 'intel' && <div className="mobile-only">{intel}</div>}
+        {!basic && panel === 'settings' && <Settings battle={battle} update={update} onDelete={onDelete} />}
+        {!basic && panel === 'intel' && <div className="mobile-only">{intel}</div>}
       </div>
-      {!matrix && <div className="bt-side desktop-only">{intel}</div>}
+      {!basic && <div className="bt-side desktop-only">{intel}</div>}
     </div>
   );
 }

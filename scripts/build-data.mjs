@@ -15,10 +15,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import calc from '@smogon/calc';
+import {getGen} from '../src/data/dex.ts';
 import {Dex} from '@pkmn/dex';
 
 const {Generations, toID} = calc;
-const gen = Generations.get(0); // Pokémon Champions in @smogon/calc
+// Pokémon Champions in @smogon/calc, with what its data doesn't have yet (Regulation M-D: src/data/dex.ts).
+const gen = getGen(0);
 
 const STATS_ROOT = 'https://www.smogon.com/stats';
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -168,6 +170,11 @@ function buildMoves() {
       if (m.selfSwitch) e.sw = 1;
       // The calc keeps only positive priorities; turn order needs Trick Room's −7 too.
       if (m.priority) e.pr = m.priority;
+      // Of Champions' moves: its accuracy below 100 (none past evasion: `nm`), and a two-turn move (Solar Beam, Meteor
+      // Beam; Dig, Fly…): what the Trick Room counter (src/engine/combo.ts) needs of a hit that has to land on the turn.
+      if (c && typeof m.accuracy === 'number' && m.accuracy < 100) e.ac = m.accuracy;
+      else if (c && m.accuracy === true && m.category !== 'Status') e.nm = 1;
+      if (c && m.flags?.charge) e.chg = 1;
       if (m.flags?.heal || m.heal) e.heal = 1;
       const s = sv.moves.get(id);
       if (c && s) championsChanges(e, c, s);
@@ -175,6 +182,77 @@ function buildMoves() {
     Object.assign(e, MOVE_OVERRIDES[id] || {});
     if (Object.keys(e).length) out[id] = e;
   }
+  return out;
+}
+
+/** Moves the "Watch for" banner names those of theirs that can learn (src/ui/battle/watch.ts): on a slow six, Trick Room. */
+const LEARN_MOVES = ['Trick Room'];
+
+/** Champions' own movepools: Showdown's mod for it (fetched once into .cache; delete the file to fetch it again). */
+const CHAMPIONS_LEARNSETS = 'https://raw.githubusercontent.com/smogon/pokemon-showdown/master/data/mods/champions/learnsets.ts';
+const CHAMPIONS_LEARNSETS_FILE = path.join(ROOT, '.cache', 'showdown-champions', 'learnsets.ts');
+
+/**
+ * Showdown's Champions learnsets, read as data (never run): species id → move ids. Each species is a tab-indented
+ * `id: {` with its moves under `learnset: {` as `move: [...]`; formes without their own list aren't there.
+ */
+async function championsLearnsets() {
+  if (!fs.existsSync(CHAMPIONS_LEARNSETS_FILE)) {
+    const res = await fetch(CHAMPIONS_LEARNSETS);
+    if (!res.ok) throw new Error(`${CHAMPIONS_LEARNSETS}: HTTP ${res.status}`);
+    fs.mkdirSync(path.dirname(CHAMPIONS_LEARNSETS_FILE), {recursive: true});
+    fs.writeFileSync(CHAMPIONS_LEARNSETS_FILE, await res.text());
+  }
+  const out = new Map();
+  let species = null;
+  for (const line of fs.readFileSync(CHAMPIONS_LEARNSETS_FILE, 'utf8').split('\n')) {
+    let m;
+    if ((m = line.match(/^\t([a-z0-9]+): \{\s*$/))) out.set(species = m[1], new Set());
+    else if (species && (m = line.match(/^\t\t\t([a-z0-9]+): \[/))) out.get(species).add(m[1]);
+  }
+  if (out.size < 200) throw new Error(`${CHAMPIONS_LEARNSETS_FILE}: only ${out.size} species read; has its layout changed?`);
+  return out;
+}
+
+/**
+ * Which of LEARN_MOVES each Champions species can use, so the banner can name a setter off the Pokémon's usual sets
+ * at team preview (a slow six's Trick Room). From Showdown's Champions learnsets (Champions has its own movepools:
+ * it gave Farigiraf Beat Up, which it never had before); a species they don't list falls back to @pkmn/dex's learnsets
+ * (any generation). The Showdown ladder's moves are added as a safety net; the in-game Battle Data's moves are added at
+ * run time (they're in the beliefs). A forme with its base species' list isn't listed (Megas).
+ */
+async function buildLearns() {
+  const d = Dex.forGen(9);
+  const champions = await championsLearnsets();
+  const wanted = new Set(LEARN_MOVES.map(toID));
+  const ladder = new Map();
+  for (const f of ['structure-doubles.json', 'structure-singles.json']) {
+    const file = path.join(OUT_DIR, f);
+    if (!fs.existsSync(file)) continue;
+    for (const [name, sp] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')).species)) {
+      const id = toID(gen.species.get(toID(name))?.baseSpecies ?? name);
+      if (!ladder.has(id)) ladder.set(id, new Set());
+      for (const [m] of sp.moves) ladder.get(id).add(toID(m));
+    }
+  }
+  const learnsetOf = async id => champions.has(id) ? [...champions.get(id)] : Object.keys((await d.learnsets.get(id))?.learnset ?? {});
+  const lists = {};
+  let fallback = 0;
+  for (const sp of gen.species) {
+    let ids = await learnsetOf(sp.id);
+    const base = toID(sp.baseSpecies ?? sp.name);
+    if (!ids.length) ids = await learnsetOf(toID(d.species.get(sp.id)?.changesFrom ?? sp.baseSpecies ?? sp.name));
+    if (!champions.has(sp.id) && !champions.has(toID(d.species.get(sp.id)?.changesFrom ?? sp.baseSpecies ?? sp.name))) fallback++;
+    const can = new Set([...ids, ...(ladder.get(sp.id) ?? []), ...(ladder.get(base) ?? [])].filter(m => wanted.has(m)));
+    lists[sp.id] = {base, moves: [...can].map(m => gen.moves.get(m).name).sort()};
+  }
+  const out = {};
+  for (const [id, {base, moves}] of Object.entries(lists)) {
+    if (!moves.length) continue;
+    if (id !== base && JSON.stringify(lists[base]?.moves) === JSON.stringify(moves)) continue;
+    out[id] = moves;
+  }
+  if (fallback) console.log(`Learnable moves: ${fallback} species not in Showdown's Champions learnsets (older games' used)`);
   return out;
 }
 
@@ -392,13 +470,17 @@ async function buildTypeIcons() {
 
 async function main() {
   // `--tables` rebuilds just the move/ability/item tables (no Smogon stats, priors untouched); `--moves` just the move
-  // effects (nothing downloaded: they come from the installed packages).
+  // effects and who can learn Trick Room (nothing downloaded: they come from the installed packages and the
+  // Showdown structure already in public/data).
   const args = process.argv.slice(2);
   const tablesOnly = args.includes('--tables');
   fs.mkdirSync(OUT_DIR, {recursive: true});
   const moves = buildMoves();
   fs.writeFileSync(path.join(ROOT, 'src', 'data', 'moves.gen.json'), JSON.stringify(moves));
   console.log(`Move effects: ${Object.keys(moves).length} moves`);
+  const learns = await buildLearns();
+  fs.writeFileSync(path.join(ROOT, 'src', 'data', 'learns.gen.json'), JSON.stringify(learns));
+  console.log(`Learnable moves (${LEARN_MOVES.join(', ')}): ${Object.keys(learns).length} species`);
   if (args.includes('--moves')) return;
   const abilities = buildAbilities();
   fs.writeFileSync(path.join(ROOT, 'src', 'data', 'abilities.gen.json'), JSON.stringify(abilities));

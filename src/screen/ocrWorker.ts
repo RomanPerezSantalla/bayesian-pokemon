@@ -8,12 +8,18 @@
 import * as ort from 'onnxruntime-web/wasm';
 import ICONS from '../data/icons.gen.json';
 import {
-  gameBox, HEADER, iconTable, IN_OUR_SLOT, lookAt, lookAtOurs, medianOf, previewScreen, rankIcons, slotBox, type IconEntry,
-  type IconGuess, type OurLook, type PreviewScreen, type StoredIcon,
-} from './preview';
+  cardGender, cardSymbols, findDetails, fromCards, IN_CARD, inGrid, natureArrow, statNumber, TEAM_NAME, type DetailsCard,
+  type DetailsTab,
+} from './details';
 import {
-  alike, boxShown, ctcText, gameArea, hpNumber, MESSAGE_LEFT, place, recInput, REGIONS, samePrint, textAmount, textLines,
-  textMask, textPrint, type Mask, type Pixels, type Rect,
+  gameBox, HEADER, iconTable, IN_OUR_SLOT, keepLook, lookAt, lookAtOurIcon, lookAtOurs, medianOf, packColours, previewScreen,
+  rankIcons, slotBox, withLearnt, type IconEntry, type IconGuess, type KeptLook, type LearntLooks, type OurLook,
+  type PreviewScreen, type StoredIcon,
+} from './preview';
+import {LineTrack, type Read} from './lines';
+import {
+  boxShown, ctcText, fromMargin, gameArea, HP_LOOK, hpNumber, hpShift, lower, MESSAGE_LEFT, place, recInput, REGIONS,
+  samePrint, textAmount, textLines, textMask, textPrint, type Mask, type Pixels, type Rect,
 } from './vision';
 
 export type Side = 'me' | 'opp';
@@ -33,11 +39,23 @@ export type Reading =
   | {
     kind: 'preview'; screen: PreviewScreen; theirs: IconGuess[][]; header: string; names?: string[]; picks?: (number | null)[];
     ours?: OurLook[];
-  };
+  }
+  /**
+   * Team preview's select screen looked at closely, once (each slot over PREVIEW_FRAMES frames): their six's looks, and
+   * our six's icons' colours, packed (null: not the plain panel behind it), to learn species' looks from (learnt.ts).
+   */
+  | {kind: 'looks'; theirs: KeptLook[]; ours: (string | null)[]}
+  /**
+   * A team's details as one is chosen (details.ts): the tab up, the team's name as read and its print (textPrint on the
+   * text's own box: the same on both tabs, whatever alphabet it's in), its six as read.
+   */
+  | {kind: 'details'; tab: DetailsTab; team: string; teamPrint: number[]; cards: DetailsCard[]};
 
 export type OcrIn =
   | {type: 'load'; base: string}
-  | {type: 'frame'; t: number; frame: ImageBitmap};
+  | {type: 'frame'; t: number; frame: ImageBitmap}
+  /** The looks learnt in games played (learnt.ts): every one, each time more are learnt. */
+  | {type: 'looks'; looks: LearntLooks};
 
 export type OcrOut =
   | {type: 'ready'; ms: number}
@@ -67,11 +85,6 @@ async function load(base: string) {
   post({type: 'ready', ms: Math.round(performance.now() - t0)});
 }
 
-interface Read {
-  text: string;
-  conf: number;
-}
-
 /** A line of text in a region, read, with how sure the recogniser was. */
 async function recognize(px: Pixels, box: Rect): Promise<Read> {
   const input = recInput(px, box);
@@ -92,65 +105,14 @@ async function readEach(px: Pixels, boxes: Rect[]): Promise<Read[]> {
 
 const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
 
-/**
- * Text followed over the frames it's up in (a message fading in over a moving scene never stands pixel-still): its
- * readings, the print they were read from, and whether it's been reported.
- */
-interface Track {
-  readings: Read[];
-  print: Uint16Array | null;
-  told: boolean;
-}
-const tracks = new Map<string, Track>();
-/** Readings this alike are the same text. */
-const SAME = 0.95;
-/** A text up for one clean frame only is reported if read this surely. */
-const SURE_ALONE = 0.9;
+/** Each region's text (the message line, each side's pop-up) followed over the frames it's up in (lines.ts). */
+const tracks = new Map<string, LineTrack>();
 
-/** Its likeliest reading, if it isn't reported yet and was read twice, or once surely enough. */
-function likeliest(tr: Track): string | null {
-  if (tr.told || !tr.readings.length) return null;
-  if (tr.readings.length === 1) return tr.readings[0].conf >= SURE_ALONE ? tr.readings[0].text : null;
-  let best: {r: Read; votes: number} | null = null;
-  for (const r of tr.readings) {
-    const votes = tr.readings.filter(o => alike(o.text, r.text) >= SAME).length;
-    if (!best || votes > best.votes || (votes === best.votes && r.conf > best.r.conf)) best = {r, votes};
-  }
-  return best!.r.text;
-}
-
-/**
- * The text in a region this frame (`print`, and how to read it; null: none up): reported once read the same twice
- * running; or, when it goes or another takes its place straight away, its likeliest reading.
- */
-async function follow(key: string, print: Uint16Array | null, read: () => Promise<Read | null>): Promise<string[]> {
-  const tr = tracks.get(key) ?? {readings: [], print: null, told: false};
-  if (!print) {
-    tracks.delete(key);
-    const last = likeliest(tr);
-    return last ? [last] : [];
-  }
-  tracks.set(key, tr);
-  // Unchanged since the last reading: that reading again.
-  const prev = tr.readings.at(-1);
-  const r = prev && samePrint(print, tr.print) ? prev : await read();
-  tr.print = print;
-  if (!r) return [];
-  const out: string[] = [];
-  if (prev && alike(prev.text, r.text) < 0.5) {
-    // Another text straight after: the last one ends here.
-    const last = likeliest(tr);
-    if (last) out.push(last);
-    tr.readings = [];
-    tr.told = false;
-  }
-  tr.readings.push(r);
-  const before = tr.readings.at(-2);
-  if (!tr.told && before && alike(before.text, r.text) >= SAME) {
-    out.push(r.text);
-    tr.told = true;
-  }
-  return out;
+/** The text in a region in the frame taken at `t` (`print`, and how to read it; null: none up): the lines to report. */
+function follow(key: string, t: number, print: Uint16Array | null, read: () => Promise<Read | null>): Promise<string[]> {
+  let tr = tracks.get(key);
+  if (!tr) tracks.set(key, (tr = new LineTrack()));
+  return tr.see(t, print, read);
 }
 
 /** What was last seen in each region, coarsely: to read its text once it has changed and then held still. */
@@ -188,14 +150,22 @@ let choosing = false;
 const names = new Map<string, {print: Uint16Array; text: string}>();
 /** Each HP box up: its number as last seen and as last read, and what it showed while still changing. */
 const hpBoxes = new Map<string, {print: Uint16Array | null; read: Uint16Array | null; pending: {value: Pixels; name: Pixels} | null}>();
+/** How far down (1080ths) each side's HP boxes are from where REGIONS has them: found as a box comes up (hpShift). */
+const hpLower: Record<Side, number> = {me: 0, opp: 0};
 
 /** Team preview's screen as seen last frame (it's taken as up when seen twice running). */
 let previewLast: PreviewScreen | null = null;
-/** Team preview up: their slots (and ours, standing by) over its last few frames, and what's been read and told. */
+/**
+ * Team preview up: their slots (and ours standing by, our icons choosing) over its last few frames, and what's been
+ * read and told.
+ */
 let preview: {
-  screen: PreviewScreen; frames: number; slots: Pixels[][]; ourSlots: Pixels[][]; told: string; header: string; names?: string[];
-  picks?: (number | null)[]; ours?: OurLook[];
+  screen: PreviewScreen; frames: number; slots: Pixels[][]; ourSlots: Pixels[][]; ourIcons: Pixels[][]; told: string; header: string;
+  names?: string[]; picks?: (number | null)[]; ours?: OurLook[];
 } | null = null;
+/** The icon table as built, and with the looks learnt in games played (rebuilt when more are). */
+let table: IconEntry[] | null = null;
+let learnt: LearntLooks = {};
 let icons: IconEntry[] | null = null;
 /** Their slots are compared over this many frames (lasers sweep across them), and looked at again as often. */
 const PREVIEW_FRAMES = 8;
@@ -255,7 +225,7 @@ async function frame(t: number, bmp: ImageBitmap) {
     const pm = textMask(pop, edge);
     const lines = linesOf(pm);
     const aligned = lines.length === 2 && (side === 'me' ? lines.every(b => b.x <= 40 * s) : lines.every(b => b.x + b.w >= pop.width - 30 * s));
-    const popups = await follow(`popup-${side}`, aligned ? textPrint(pm) : null, async () => {
+    const popups = await follow(`popup-${side}`, t, aligned ? textPrint(pm) : null, async () => {
       const [whose, what] = await readEach(pop, lines);
       const ok = whose && what && /s\s*$/i.test(whose.text) && letters(whose.text) >= 3 && letters(what.text) >= 3;
       return ok ? {text: `${whose.text} ${what.text}`, conf: Math.min(whose.conf, what.conf)} : null;
@@ -264,7 +234,17 @@ async function frame(t: number, bmp: ImageBitmap) {
     for (const screen of [0, 1]) {
       const key = `hp-${side}${screen}`;
       const box = hpBoxes.get(key) ?? {print: null, read: null, pending: null};
-      const nameStrip = grab(REGIONS.hpName[side][screen]);
+      const nameAt = (dy: number) => grab(lower(REGIONS.hpName[side][screen], dy));
+      const numberAt = (dy: number) => grab(lower(REGIONS.hpValue[side][screen], dy));
+      let nameStrip = nameAt(hpLower[side]);
+      // A box coming up: where the boxes are, from where its number is (the game's update of 2 Dec moved theirs down).
+      if (!hpBoxes.has(key) && (boxShown(nameStrip, side) || HP_LOOK.some(dy => boxShown(nameAt(dy), side)))) {
+        const dy = hpShift(numberAt, s);
+        if (dy !== null && dy !== hpLower[side] && boxShown(nameAt(dy), side)) {
+          hpLower[side] = dy;
+          nameStrip = nameAt(dy);
+        }
+      }
       if (!boxShown(nameStrip, side)) {
         // Gone: what it showed last, if that was never read (a number up for a moment only).
         if (box.pending) items.push(await readHp(side, screen, box.pending.value, box.pending.name));
@@ -272,7 +252,7 @@ async function frame(t: number, bmp: ImageBitmap) {
         continue;
       }
       hpBoxes.set(key, box);
-      const value = grab(REGIONS.hpValue[side][screen]);
+      const value = numberAt(hpLower[side]);
       const vm = textMask(value, edge);
       if (textAmount(vm) < 30 * s * s) continue;
       const print = textPrint(vm);
@@ -297,9 +277,10 @@ async function frame(t: number, bmp: ImageBitmap) {
   // White, or the yellow of "A critical hit!".
   const mm = textMask(msg, edge, undefined, true);
   const left = (MESSAGE_LEFT - 6) * s;
-  const line = linesOf(mm).find(b => Math.abs(b.x - left) < 25 * s && b.w > 120 * s);
+  const line = linesOf(mm).map(b => (Math.abs(b.x - left) < 25 * s ? b : fromMargin(mm, b, left, s)))
+    .find((b): b is Rect => !!b && Math.abs(b.x - left) < 25 * s && b.w > 120 * s);
   // Its print on a fixed grid (from the margin on): the same text gives the same print, whatever specks come and go.
-  const messages = await follow('message', line ? textPrint(mm, {x: Math.round(left), y: 0, w: msg.width - Math.round(left), h: msg.height}) : null,
+  const messages = await follow('message', t, line ? textPrint(mm, {x: Math.round(left), y: 0, w: msg.width - Math.round(left), h: msg.height}) : null,
     async () => {
       const r = await recognize(msg, line!);
       return letters(r.text) >= 6 && /\p{L}{2,}\W+\p{L}/u.test(r.text) ? r : null;
@@ -307,6 +288,7 @@ async function frame(t: number, bmp: ImageBitmap) {
   for (const text of messages) items.push({kind: 'message', text});
 
   await readPreview(grabBox, a, items);
+  await readDetails(grabBox, a, items);
 
   // The move-select screen coming up: once, until it goes.
   const mt = grab(REGIONS.moveTime);
@@ -337,7 +319,10 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
     if (!screen) preview = null;
     return;
   }
-  if (!preview || preview.screen !== screen) preview = {screen, frames: 0, slots: [[], [], [], [], [], []], ourSlots: [[], [], [], [], [], []], told: '', header: ''};
+  if (!preview || preview.screen !== screen) {
+    const six = () => [[], [], [], [], [], []];
+    preview = {screen, frames: 0, slots: six(), ourSlots: six(), ourIcons: six(), told: '', header: ''};
+  }
   const pv = preview;
   pv.frames++;
   const keep = (frames: Pixels[], px: Pixels) => {
@@ -347,6 +332,8 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
   for (let k = 0; k < 6; k++) {
     keep(pv.slots[k], grabBox(slotBox(a, 'theirs', screen, k)));
     if (screen === 'standby') keep(pv.ourSlots[k], grabBox(slotBox(a, 'ours', screen, k)));
+    // Choosing, our icons as well, until they've been looked at.
+    else if (pv.frames <= PREVIEW_FRAMES) keep(pv.ourIcons[k], grabBox(slotBox(a, 'ours', screen, k, IN_OUR_SLOT.icon)));
   }
   // Read once three frames are in (under a second), then every few seconds while it's up (the guesses told if changed).
   if (pv.frames !== 3 && pv.frames % PREVIEW_FRAMES !== 0) return;
@@ -369,8 +356,19 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
       pv.ours = pv.ourSlots.map(frames => lookAtOurs(medianOf(frames), a.w / 1920));
     }
   }
-  icons ??= iconTable(ICONS.icons as StoredIcon[]);
-  const theirs = pv.slots.map(frames => rankIcons(lookAt(medianOf(frames), a.w / 1920), icons!));
+  icons ??= withLearnt((table ??= iconTable(ICONS.icons as StoredIcon[])), learnt);
+  const looks = pv.slots.map(frames => lookAt(medianOf(frames), a.w / 1920));
+  const theirs = looks.map(look => rankIcons(look, icons!));
+  // Choosing, once each slot is seen over as many frames as are kept: both sides' looks, to learn from.
+  if (screen === 'select' && pv.frames === PREVIEW_FRAMES) {
+    items.push({
+      kind: 'looks', theirs: looks.map(keepLook),
+      ours: pv.ourIcons.map(frames => {
+        const look = frames.length ? lookAtOurIcon(medianOf(frames)) : null;
+        return look ? packColours(look.colours) : null;
+      }),
+    });
+  }
   const key = JSON.stringify([theirs.map(g => g[0]?.name), pv.names, pv.picks]);
   if (key === pv.told) return;
   pv.told = key;
@@ -380,14 +378,109 @@ async function readPreview(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading
   });
 }
 
+/** A stat's number read less surely than this is read again (see readNumber). */
+const SURE_NUMBER = 0.9;
+
+/** The team details screen as last seen (its tab, where its cards' text is) and whether that has been read. */
+let details: {tab: DetailsTab; print: Uint16Array; read: boolean} | null = null;
+
+/**
+ * A team's details, if they're up: read once they've held still for a frame, and again whenever the tab or the team
+ * shown changes (the arrows beside the tabs go through the teams).
+ */
+async function readDetails(grabBox: (r: Rect) => Pixels, a: Rect, items: Reading[]) {
+  const found = findDetails(grabBox, a);
+  if (!found) {
+    details = null;
+    return;
+  }
+  const {s} = found;
+  const grid = grabBox(found.cards);
+  const edge = Math.max(3, Math.round(3 * s));
+  // White text on the cards' violet: the violet is dark enough an edge.
+  const maskOf = (px: Pixels) => textMask(px, edge, 175);
+  const print = textPrint(maskOf(grid), undefined, 48, 12);
+  if (!details || details.tab !== found.tab || !samePrint(print, details.print)) {
+    details = {tab: found.tab, print, read: false};
+    return;
+  }
+  details.print = print;
+  if (details.read) return;
+  details.read = true;
+  /** A box's line of text (`digits`: a number, whose thin strokes can leave a row a pixel of white). */
+  const lineOf = (px: Pixels, digits = false) => {
+    const mask = maskOf(px);
+    return {mask, line: textLines(mask, Math.round(12 * s), digits ? 1 : 3).find(b => b.h >= 14 * s)};
+  };
+  const read = async (px: Pixels) => {
+    const {line} = lineOf(px);
+    return line ? recognize(px, line) : {text: '', conf: 0};
+  };
+  /**
+   * A stat's number or Stat Points (null: not read). One read unsurely is read again with more of its box either side,
+   * and the surer reading kept: cut close, a 1 can go unseen (Grimmsnarl's 121 read as 21, 5 Dec); a lone 1 reads best
+   * cut close.
+   */
+  const readNumber = async (px: Pixels, max: number) => {
+    const {line} = lineOf(px, true);
+    if (!line) return null;
+    let got = await recognize(px, line);
+    if (got.conf < SURE_NUMBER) {
+      const x = Math.max(0, line.x - Math.round(8 * s));
+      const wider = await recognize(px, {...line, x, w: Math.min(px.width, line.x + line.w + Math.round(8 * s)) - x});
+      if (wider.conf > got.conf && statNumber(wider.text, max) !== null) got = wider;
+    }
+    return statNumber(got.text, max);
+  };
+  const cards: DetailsCard[] = [];
+  for (let k = 0; k < 6; k++) {
+    const sub = (r: Rect) => inGrid(grid, found, k, r);
+    const name = await read(sub(IN_CARD.name));
+    const card: DetailsCard = {
+      name: name.text, nameConf: name.conf, gender: cardGender(sub(IN_CARD.gender)),
+      types: cardSymbols(sub(IN_CARD.types[0]), sub(IN_CARD.types[1])),
+    };
+    if (found.tab === 'moves') {
+      card.ability = (await read(sub(IN_CARD.ability))).text;
+      card.item = (await read(sub(IN_CARD.item))).text;
+      card.moves = [];
+      for (const r of IN_CARD.moves) card.moves.push((await read(sub(r))).text);
+    } else {
+      card.stats = [];
+      card.sp = [];
+      for (let i = 0; i < 6; i++) {
+        card.stats.push(await readNumber(sub(IN_CARD.value[i]), 999));
+        card.sp.push(await readNumber(sub(IN_CARD.sp[i]), 32));
+      }
+      const arrows = IN_CARD.label.map(r => natureArrow(sub(r), s));
+      card.up = arrows.includes('up') ? arrows.indexOf('up') : null;
+      card.down = arrows.includes('down') ? arrows.indexOf('down') : null;
+    }
+    cards.push(card);
+  }
+  // The team's name, and its print to tell it by: its text's own box, so a pixel's shift between the tabs doesn't count.
+  const namePx = grabBox(fromCards(found, TEAM_NAME));
+  const name = lineOf(namePx);
+  const team = name.line ? (await recognize(namePx, name.line)).text : '';
+  const teamPrint = name.line ? Array.from(textPrint(name.mask, name.line, 24, 4)) : [];
+  items.push({kind: 'details', tab: found.tab, team, teamPrint, cards});
+}
+
 let queue: Promise<void> = Promise.resolve();
 self.onmessage = (e: MessageEvent<OcrIn>) => {
   const m = e.data;
   queue = queue.then(async () => {
     try {
-      if (m.type === 'load') await load(m.base);
-      else if (session) await frame(m.t, m.frame);
-      else m.frame.close();
+      if (m.type === 'load') {
+        await load(m.base);
+      } else if (m.type === 'looks') {
+        learnt = m.looks;
+        icons = null;
+      } else if (session) {
+        await frame(m.t, m.frame);
+      } else {
+        m.frame.close();
+      }
     } catch (err) {
       post({type: 'error', message: err instanceof Error ? err.message : String(err)});
     }

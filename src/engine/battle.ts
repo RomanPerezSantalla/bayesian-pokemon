@@ -1,5 +1,5 @@
 /** Creating battles and keeping the "live" state in step with logged events. */
-import {getGen, type Gen} from '../data/dex';
+import {getGen, toID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
 import type {PokemonSet} from '../data/paste';
 import {makePokemon} from './calc';
@@ -68,4 +68,15 @@ export function myBenchOf(battle: Battle, bring = 6): number[] {
   const live = battle.live;
   if (!live.active.me.some(s => s !== null)) return [];
   return myPoolOf(battle, bring).filter(s => !live.active.me.includes(s) && (live.mons[`me${s}`]?.hp ?? 1) > 0);
+}
+
+/**
+ * Helping Hand used this turn, by side, as logged: it goes first (+5), so its partner's hits this turn have it.
+ */
+export function helpingHandThisTurn(battle: Battle): {me?: number; opp?: number} {
+  const out: {me?: number; opp?: number} = {};
+  for (const e of battle.events) {
+    if (e.kind === 'action' && e.turn === battle.turn && !e.failed && toID(e.move) === 'helpinghand') out[e.actor.side] = e.actor.slot;
+  }
+  return out;
 }

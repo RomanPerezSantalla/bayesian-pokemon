@@ -19,7 +19,9 @@ import {isStatusMove, STAT_LABELS, toID, type BoostID, type Gen} from '../../../
 import {BLOCKERS, DROP_REACT, SEEDS} from '../../../engine/abilities';
 import {megaFormeOf, stoneForme} from '../../../engine/likelihood';
 import {moveFx, RISES_BEFORE_HIT} from '../../../engine/moves';
-import {maxHPOf, targetNow, TERRAIN_ABILITY, typesOf, WEATHER_ABILITY, WEATHER_ROCK, type StateCtx} from '../../../engine/state';
+import {
+  BREAKS_SCREENS, inCommand, maxHPOf, targetNow, TERRAIN_ABILITY, typesOf, WEATHER_ABILITY, WEATHER_ROCK, type StateCtx,
+} from '../../../engine/state';
 import type {MonSummary} from '../../../engine/worker';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type Boosts, type HitResult, type MonRef, type SideID, type Snapshot, type Status,
@@ -31,7 +33,7 @@ import {
 } from '../actions';
 import {openMoments, pendingChecks} from '../checks';
 import {monLabel} from '../names';
-import {applyNews, fieldAgrees, newsKey, type FieldNews} from './messages';
+import {applyNews, fieldAgrees, newsKey, type FieldNews, type FieldTimer} from './messages';
 import type {NarrationEvent} from './parse';
 
 export interface NarratorIO {
@@ -63,6 +65,8 @@ interface Row {
   said: boolean;
   /** Its own Protect (Detect, Spiky Shield…) earlier this turn stopped the move: nothing more to hear about it. */
   shielded?: boolean;
+  /** Hit through its Protect all the same (Piercing Drill): for part of the damage, so no evidence. */
+  pierced?: boolean;
 }
 
 /** Moves that protect the user from others' moves for the turn. */
@@ -118,7 +122,9 @@ type Edit =
    */
   | {kind: 'lasts'; key: string; by?: {slot: number; item: string}; turns?: number}
   /** A binding move let go of it; `hp`: as it was before the hurt the log gave it this turn, which it didn't take. */
-  | {kind: 'unbound'; key: string; hp?: number};
+  | {kind: 'unbound'; key: string; hp?: number}
+  /** Commander: a Tatsugiri gone into the Dondozo in slot `into`. */
+  | {kind: 'commanding'; key: string; into: number};
 
 interface Draft {
   actor: MonRef;
@@ -151,10 +157,18 @@ const SELF_TARGETS = new Set(['self', 'allySide', 'allyTeam', 'all', 'allies', '
 const RESIST_BERRY = /^(Occa|Passho|Wacan|Rindo|Yache|Chople|Kebia|Shuca|Coba|Payapa|Tanga|Charti|Kasib|Haban|Colbur|Babiri|Roseli|Chilan) Berry$/;
 const ROW_ITEMS: Record<string, Trigger> = {'Sitrus Berry': 'sitrus', 'Focus Sash': 'sash', 'Weakness Policy': 'wp'};
 const STAGES: BoostID[] = ['atk', 'def', 'spa', 'spd', 'spe'];
-/** Moves that end a terrain or a side's screens as they're used, rather than at the end of the turn. */
+/** Moves that end a terrain or a side's screens (BREAKS_SCREENS) as they're used, rather than at the end of the turn. */
 const ENDS_TERRAIN = new Set(['steelroller', 'icespinner']);
-const BREAKS_SCREENS = new Set(['brickbreak', 'psychicfangs', 'ragingbull']);
 /** Pop-ups that show only at the end of a turn. */
+/**
+ * Abilities that take a move in for nothing, their pop-up shown as it lands (Flash Fire, Water Absorb, Lightning Rod…):
+ * the move had no effect on it. Not Dry Skin, whose pop-up is the rain's or the sun's at the turn's end as often.
+ */
+const ABSORBS = new Set([
+  'Flash Fire', 'Well-Baked Body', 'Water Absorb', 'Storm Drain', 'Volt Absorb', 'Lightning Rod', 'Motor Drive', 'Sap Sipper',
+  'Earth Eater', 'Bulletproof', 'Soundproof',
+]);
+
 const END_OF_TURN_ABILITIES = new Set([
   'Speed Boost', 'Moody', 'Poison Heal', 'Rain Dish', 'Ice Body', 'Solar Power', 'Harvest', 'Shed Skin', 'Hydration', 'Bad Dreams',
   'Cud Chew',
@@ -197,6 +211,7 @@ function applyEdit(live: Snapshot, e: Edit) {
     c.boosts = boosts;
   }
   if (e.kind === 'status') c.status = e.status;
+  if (e.kind === 'commanding') c.commanding = e.into;
   if (e.kind === 'itemGone') {
     c.itemGone = true;
     delete c.holds;
@@ -280,6 +295,10 @@ export class Narrator {
   } | null = null;
   /** Made to move again this turn by an Instruct ("…followed …'s instructions!"): its next move isn't a new turn's. */
   private instructed = new Set<string>();
+  /** Your moves not in your saved set, told once ("…: not in your saved set"). */
+  private unlisted = new Set<string>();
+  /** A Tatsugiri's Commander just gone off: the Dondozo it went into, whose rise comes next. */
+  private commander: {by: string; into: MonRef} | null = null;
 
   constructor(private io: NarratorIO) {}
 
@@ -616,9 +635,10 @@ export class Narrator {
         }
         this.draft = this.start(this.io.battle(), ev.actor, ev.move);
         this.phraseTurn = this.io.battle().turn;
+        const note = caller ? [] : this.notInSet(ev.actor, ev.move);
         // Protect, Tailwind, Trick Room…: nothing more to hear.
-        if (this.draft.status && !this.draft.rows.length) return [done, ...turned, this.commit()];
-        return [done, ...turned];
+        if (this.draft.status && !this.draft.rows.length) return [done, ...turned, ...note, this.commit()];
+        return [done, ...turned, ...note];
       }
       case 'target': {
         const d = this.draft;
@@ -715,6 +735,17 @@ export class Narrator {
         }
         return [];
       }
+      case 'pierced': {
+        // Through its Protect after all: hit, for part of the damage (its HP read next is kept, as no evidence).
+        const d = this.draft;
+        const row = d && ev.mon && !sameMon(ev.mon, d.actor) ? this.row(d, ev.mon) : null;
+        if (!row) return [];
+        delete row.missed;
+        delete row.shielded;
+        Object.assign(row, {said: true, pierced: true});
+        this.touch(d!, row);
+        return [];
+      }
       case 'miss': {
         // "X protected itself!" after its own Protect.
         if (ev.shield && ev.mon && this.isActor(ev.mon)) return [];
@@ -782,6 +813,19 @@ export class Narrator {
         return [];
       }
       case 'cant': {
+        // "…cannot use Fake Out!" after its own "used" line: the target side's Armor Tail (Dazzling, Queenly Majesty)
+        // stopped it. That move failed; it's no turn of its own (5 Dec: taken as one, the turn count ran ahead of the
+        // game's and Trick Room ended two turns early).
+        if (ev.blocked && ev.mon) {
+          const b = this.io.battle();
+          const last = b.events[b.events.length - 1];
+          const d = this.draft ? (sameMon(this.draft.actor, ev.mon) ? this.draft : null)
+            : last?.kind === 'action' && last.turn === b.turn && sameMon(last.actor, ev.mon) ? this.reopen(ev.mon) : null;
+          if (d) {
+            d.failed = true;
+            return [`${this.label(ev.mon)}: blocked`];
+          }
+        }
         // "…flinched and couldn't move!" straight after a Fake Out with no target said: whom it hit.
         if (ev.flinch && ev.mon && this.draft && !this.draft.spread && !this.draft.rows.some(r => r.said)) {
           const row = this.row(this.draft, ev.mon);
@@ -803,8 +847,17 @@ export class Narrator {
         if (!ev.mon) return [];
         this.edit({kind: 'status', key: monKey(ev.mon), status: ''});
         return [`${this.label(ev.mon)}: status over`];
-      case 'stat':
-        return ev.mon ? this.stat(ev.mon, ev.boosts, ev.limit) : [];
+      case 'stat': {
+        if (!ev.mon) return [];
+        // Commander's rise: all five up by two, whatever was read (the line is long, and was read cut after "rose" as
+        // +1 in all three games that had it, 2 and 5 Dec).
+        const into = this.commander?.into;
+        if (into && sameMon(into, ev.mon) && !ev.limit && STAGES.every(s => (ev.boosts[s] ?? 0) > 0)) {
+          this.commander = null;
+          return this.stat(ev.mon, Object.fromEntries(STAGES.map(s => [s, 2])) as Boosts);
+        }
+        return this.stat(ev.mon, ev.boosts, ev.limit);
+      }
       case 'copyBoosts':
         return this.copyBoosts(ev.mon, ev.from, ev.invert);
       case 'outOfTurn':
@@ -960,6 +1013,19 @@ export class Narrator {
         const notes = END_OF_TURN_ABILITIES.has(ev.ability) ? this.endPhase() : [];
         const mon = this.popupOwner(ev.mon, 'ability', ev.ability);
         this.shownAbility = mon ? {mon, ability: ev.ability} : null;
+        // Emergency Exit, Wimp Out: it's leaving, its place for the one sent out next (5 Dec: the one sent out after a
+        // Golisopod's was left to a tap).
+        if ((ev.ability === 'Emergency Exit' || ev.ability === 'Wimp Out') && mon) {
+          const pos = this.io.battle().live.active[mon.side].indexOf(mon.slot);
+          if (pos >= 0) this.vacated[mon.side] = pos;
+        }
+        if (ev.ability === 'Commander' && mon) {
+          // Its pop-up and its line ("…was swallowed by Dondozo…") both say so: once.
+          if (this.commander?.by === monKey(mon)) return [];
+          const into = this.dondozoBeside(mon);
+          this.commander = into ? {by: monKey(mon), into} : null;
+          if (into) this.edit({kind: 'commanding', key: monKey(mon), into: into.slot});
+        }
         return [...notes, ...this.ability(this.io.battle(), this.draft, mon, ev.ability)];
       }
       case 'mega': {
@@ -1013,6 +1079,8 @@ export class Narrator {
         this.explained.push(...this.log((bb, c) => logSwitch(c, bb, side, pos, slot)));
         return [done, ...ended, `${this.label(ev.mon)} came in`];
       }
+      case 'timer':
+        return this.timer(ev.timer);
       case 'endTurn': {
         const done = this.commit();
         // The moves being chosen: what came in has shown what it had.
@@ -1093,6 +1161,19 @@ export class Narrator {
   }
 
   /**
+   * One of yours used a move its saved set doesn't have (5 Dec: a Regieleki's Volt Switch): logged as it is, and said
+   * once, so the set can be put right (its hits and Speed are worked out from the set).
+   */
+  private notInSet(actor: MonRef, move: string): string[] {
+    if (actor.side !== 'me' || toID(move) === 'struggle') return [];
+    const set = this.io.battle().myTeam[actor.slot];
+    const key = `${monKey(actor)}:${toID(move)}`;
+    if (!set || set.moves.some(m => toID(m) === toID(move)) || this.unlisted.has(key)) return [];
+    this.unlisted.add(key);
+    return [`${this.label(actor)} · ${move}: not in your saved set (update it in Teams)`];
+  }
+
+  /**
    * Champions writes nothing between turns: a new one shows by its switches, its Mega Evolution, or
    * a Pokémon's turn coming again. The turn logged so far ends then, unless its end came already.
    */
@@ -1113,6 +1194,7 @@ export class Narrator {
     this.calledBy.clear();
     this.encored.clear();
     this.instructed.clear();
+    this.commander = null;
     const now = this.io.battle();
     if (!turnActions(now).length) return [done];
     this.log((bb, c) => endTurn(c, bb));
@@ -1122,8 +1204,9 @@ export class Narrator {
   private start(b: Battle, actor: MonRef, move: string): Draft {
     const gen = this.io.gen;
     const target = targetNow(this.io.ctx(b), b.live, actor, move);
+    // (Not a Tatsugiri inside its Dondozo: it can't be hit.)
     const alive = (side: SideID) => b.live.active[side]
-      .filter((s): s is number => s !== null && (b.live.mons[`${side}${s}`]?.hp ?? 1) > 0)
+      .filter((s): s is number => s !== null && (b.live.mons[`${side}${s}`]?.hp ?? 1) > 0 && !inCommand(b.live, {side, slot: s}))
       .map(slot => ({side, slot}) as MonRef);
     const foes = alive(actor.side === 'me' ? 'opp' : 'me');
     const allies = alive(actor.side).filter(r => !sameMon(r, actor));
@@ -1330,6 +1413,7 @@ export class Narrator {
   private stat(mon: MonRef, boosts: Boosts, limit?: boolean): string[] {
     // What was heard, confirmed ("Charizard: Atk −1 ✓"), so a line that changes nothing still shows it was understood.
     const heard = `${this.label(mon)}: ${entries(boosts).map(([k, v]) => `${STAT_LABELS[k]} ${limit ? (v > 0 ? 'max' : 'min') : v > 0 ? `+${v}` : `−${-v}`}`).join(', ')} ✓`;
+    if (!limit) this.seedUsed(mon, boosts);
     const d = this.draft;
     if (d && this.involves(d, mon)) {
       this.heardInMove(d, mon, boosts, limit);
@@ -1346,6 +1430,20 @@ export class Narrator {
       return [heard];
     }
     return this.board(mon, rest);
+  }
+
+  /**
+   * A seed going off: its stat up by one as it meets its terrain (Psychic Seed, Sp. Def), held by one known to hold it.
+   * It's used up then, so the calc doesn't count it a second time on top of the stage the game showed (28 Nov: a Gliscor
+   * at +2 Sp. Def made a Weather Ball that left it at 4 HP look impossible, the KO after it too).
+   */
+  private seedUsed(mon: MonRef, boosts: Boosts) {
+    const b = this.io.battle();
+    const terrain = b.live.field.terrain;
+    if (!terrain || entries(boosts).length !== 1) return;
+    const stat: BoostID = terrain === 'Electric' || terrain === 'Grassy' ? 'def' : 'spd';
+    if (boosts[stat] !== 1 || this.holding(b, mon) !== SEEDS[terrain]) return;
+    this.edit({kind: 'itemGone', key: monKey(mon)});
   }
 
   private heardInMove(d: Draft, mon: MonRef, boosts: Boosts, limit?: boolean) {
@@ -1758,6 +1856,15 @@ export class Narrator {
   }
 
   private ability(b: Battle, d: Draft | null, mon: MonRef, ability: string): (string | null)[] {
+    // Taking the move in as it lands: no effect on it, whatever its HP does after (3 Dec: a Heat Wave into a Flash Fire
+    // Heatran was logged as a hit, the Grassy Terrain heal read as its HP after, and its Flash Fire never counted).
+    if (d && ABSORBS.has(ability)) {
+      const row = this.row(d, mon);
+      if (row && !row.said) {
+        Object.assign(row, {noEffect: true, said: true});
+        this.touch(d, row);
+      }
+    }
     if (mon.side === 'me') return [];
     // Shown once its ability changed (a Skill Swap, an Entrainment, Transform): not its own.
     if (b.live.mons[monKey(mon)]?.abilityChanged && this.traced !== monKey(mon)) return [`${this.label(mon)}: ${ability} (not its own)`];
@@ -1790,6 +1897,45 @@ export class Narrator {
     }
     this.io.apply(bb => logReveal(bb, mon, 'ability', ability));
     return [`${this.label(mon)}: ${ability}`];
+  }
+
+  /**
+   * The move-select screen's own count of a timer (the first it shows: "Grassy Terrain 3/5"), which the log's is put
+   * right by (5 Dec: a line taken for a turn of its own had Trick Room end two turns early): up if the log missed it, its
+   * turns left, and for how many it was set, so no longer "n or n+3" (8: the setter's item stretched it, and that's
+   * its item, shown). One side's (Reflect, Tailwind) only where one side has it.
+   */
+  private timer(t: FieldTimer): string[] {
+    const f = this.io.battle().live.field;
+    const notes: string[] = [];
+    let key: string;
+    if (t.news) {
+      key = t.news.what;
+      if (!fieldAgrees(f, t.news)) {
+        this.edit({kind: 'field', news: t.news});
+        notes.push(`${t.label} is up (the game shows it)`);
+      }
+    } else {
+      const sides = (['me', 'opp'] as const).filter(s => f[s][t.side!]);
+      if (sides.length !== 1) return [];
+      key = `${sides[0]}.${t.side}`;
+    }
+    const now = this.io.battle().live.field;
+    const may = now.mayLast?.[key];
+    if (now.turns?.[key] === t.left && !may) return notes;
+    const was = now.turns?.[key];
+    this.edit({kind: 'lasts', key, turns: t.left});
+    if (t.total === 8 && may) this.io.apply(bb => logReveal(bb, {side: 'opp', slot: may.slot}, 'item', may.item));
+    if (was !== t.left) notes.push(`${t.label}: ${t.left} turn${t.left === 1 ? '' : 's'} left, as the game counts`);
+    return notes;
+  }
+
+  /** The Dondozo on the field beside it, which its Commander sends it into. */
+  private dondozoBeside(mon: MonRef): MonRef | null {
+    const b = this.io.battle();
+    const species = (slot: number) => (mon.side === 'me' ? b.myTeam[slot]?.species : b.oppPreview[slot]);
+    const slot = b.live.active[mon.side].find(s => s !== null && s !== mon.slot && species(s) === 'Dondozo' && (b.live.mons[`${mon.side}${s}`]?.hp ?? 1) > 0);
+    return slot === undefined || slot === null ? null : {side: mon.side, slot};
   }
 
   /** One of theirs can have this ability: one of its formes' (a Mega's own too). */
@@ -1858,7 +2004,10 @@ export class Narrator {
   private hit(b: Battle, r: Row): HitResult {
     const c = b.live.mons[monKey(r.ref)];
     const before = c?.hp ?? 0;
-    const base = {target: r.ref, hpBefore: before, crit: !!r.crit, triggers: r.triggers, status: r.status, boosts: r.boosts, reaction: r.reaction};
+    const base = {
+      target: r.ref, hpBefore: before, crit: !!r.crit, triggers: r.triggers, status: r.status, boosts: r.boosts, reaction: r.reaction,
+      ...(r.pierced ? {pierced: true} : {}),
+    };
     if (r.noEffect) return {...base, hpAfter: before, fainted: false, noEffect: true};
     if (r.fainted) return {...base, hpAfter: 0, fainted: true, beforeUnknown: c?.hpUnknown || undefined};
     if (r.value !== undefined) {

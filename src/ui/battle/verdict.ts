@@ -10,6 +10,15 @@ export function dmgRange(lo: number, hi: number): string {
   return a === b ? `${a}%` : `${a}–${b}%`;
 }
 
+/**
+ * "2 hits 38–45% (35%) · 3 hits…": a move the game rolls the hits of, with none told, each count's range and chance.
+ * Nothing where it does nothing (immune, blocked).
+ */
+export function hitsLine(r: DamageMatchup): string {
+  if (r.hi <= 0) return '';
+  return (r.byHits ?? []).map(h => `${h.n} hit${h.n === 1 ? '' : 's'} ${dmgRange(h.lo, h.hi)} (${pct(h.p)})`).join(' · ');
+}
+
 export interface HitVerdict {
   text: string;
   cls: string;
@@ -23,10 +32,23 @@ export interface HitVerdict {
  * hits it takes (2HKO, 2–3HKO…), read off the 95% damage range. `cur` is in % of max HP.
  */
 export function hitVerdict(r: DamageMatchup, cur: number): HitVerdict {
+  if (r.hi <= 0 && r.blocked) {
+    return {text: 'blocked', cls: 'none', weak: true, title: 'A priority move can\'t reach it: Psychic Terrain shields it on the ground (or Armor Tail…)'};
+  }
   if (r.hi <= 0) return {text: 'immune', cls: 'none', weak: true};
   if (r.ko >= 0.995) return {text: 'KO', cls: 'sure'};
-  if (r.ko > 0.005) return {text: `KO ${pct(r.ko)}`, cls: r.ko >= 0.5 ? 'likely' : 'maybe'};
+  const saves = r.sashSaves ?? 0;
+  const holds = r.sturdySaves ?? 0;
+  const sashed = [
+    ...(saves >= 0.005 ? [`a Focus Sash would leave it at 1 HP in ${pct(saves)} of cases`] : []),
+    ...(holds >= 0.005 ? [`Sturdy would in ${pct(holds)}`] : []),
+  ].join(', ');
+  if (r.ko > 0.005) return {text: `KO ${pct(r.ko)}`, cls: r.ko >= 0.5 ? 'likely' : 'maybe', ...(sashed ? {title: `Its KO chance; ${sashed}`} : {})};
   if (r.sash) return {text: 'Sash', cls: 'maybe', title: 'Would KO, but your Focus Sash holds'};
+  if (r.sturdy) return {text: 'Sturdy', cls: 'maybe', title: 'Would KO, but your Sturdy holds (1 HP left)'};
+  if (saves >= 0.995) return {text: 'Sash', cls: 'maybe', title: 'Would KO, but its Focus Sash holds (1 HP left)'};
+  if (holds >= 0.995) return {text: 'Sturdy', cls: 'maybe', title: 'Would KO, but its Sturdy holds (1 HP left)'};
+  if (saves + holds >= 0.995) return {text: 'Sash', cls: 'maybe', title: 'Would KO, but its Focus Sash or Sturdy holds (1 HP left)'};
   const fewest = Math.max(2, Math.ceil(cur / r.hi));
   const most = r.lo > 0 ? Math.ceil(cur / r.lo) : Infinity;
   const cls = fewest === 2 ? 'hits close' : 'hits';

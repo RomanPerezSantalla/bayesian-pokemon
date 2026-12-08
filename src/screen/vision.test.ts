@@ -1,5 +1,9 @@
 import {describe, expect, it} from 'vitest';
-import {boxShown, ctcText, gameArea, hpNumber, place, REGIONS, samePrint, textLines, textMask, textPrint, type Pixels} from './vision';
+import {cutOut} from './preview';
+import {
+  boxShown, ctcText, fromMargin, gameArea, hpNumber, hpShift, lower, place, REGIONS, samePrint, textLines, textMask, textPrint,
+  type Pixels,
+} from './vision';
 
 /** A frame of one colour, with rectangles painted on it. */
 function frame(w: number, h: number, fill: [number, number, number], rects: [number, number, number, number, [number, number, number]][] = []): Pixels {
@@ -53,6 +57,47 @@ describe("the game's picture in a captured window", () => {
     expect(Math.abs(k.w - a.w)).toBeLessThan(3);
   });
 
+  it("a light screen's top under a light title bar is the picture, and rounded corners aren't frame (4 Dec)", () => {
+    // 1922×1112 as captured: a 1 px dark frame, a 30 px light title bar, the game below at 1920×1080. The team details'
+    // cream, near enough the title bar's colour in seven pixels of ten, down to their banner 94 px in; the picture's
+    // edge column lighter still.
+    const title: [number, number, number] = [239, 243, 244];
+    const violet: [number, number, number] = [120, 100, 200];
+    const px = frame(1922, 1112, [54, 45, 28], [
+      [1, 1, 1920, 30, title], [10, 8, 160, 14, [30, 30, 30]],
+      [437, 125, 1048, 71, violet], [187, 322, 748, 190, violet], [988, 322, 748, 190, violet],
+      [187, 540, 748, 190, violet], [988, 540, 748, 190, violet], [187, 757, 748, 190, violet], [988, 757, 748, 190, violet],
+    ]);
+    const at = (x: number, y: number) => (y * 1922 + x) * 4;
+    for (let y = 31; y < 1111; y++) {
+      for (let x = 1; x < 1921; x++) {
+        if (px.data[at(x, y)] === violet[0]) continue;
+        px.data.set(x === 1 ? [245, 245, 240, 255] : (x + y) % 10 < 7 ? [249, 241, 222, 255] : [250, 236, 190, 255], at(x, y));
+      }
+    }
+    // Windows 11's rounded corners: the title bar's first rows cut at its ends.
+    for (const [y, k] of [[1, 4], [2, 4], [3, 3], [4, 3], [5, 2], [6, 2]]) {
+      for (let j = 0; j < k; j++) for (const x of [j, 1921 - j]) px.data.set([0, 0, 0, 255], at(x, y));
+    }
+    const a = gameArea(px);
+    expect(a.x).toBeCloseTo(1, 0);
+    expect(a.y).toBeCloseTo(31, 0);
+    expect(a.w).toBeCloseTo(1920, 0);
+    expect(a.h).toBeCloseTo(1080, 0);
+  });
+
+  it('black bars down the sides (a window wider than the picture): the picture between them', () => {
+    const px = frame(2200, 1110, [0, 0, 0], [
+      [0, 0, 2200, 30, [239, 243, 244]], [900, 8, 200, 14, [30, 30, 30]], [140, 30, 1920, 1080, [120, 60, 30]],
+      [400, 300, 300, 200, [250, 250, 250]],
+    ]);
+    const a = gameArea(px);
+    expect(a.x).toBeCloseTo(140, 0);
+    expect(a.y).toBeCloseTo(30, 0);
+    expect(a.w).toBeCloseTo(1920, 0);
+    expect(a.h).toBeCloseTo(1080, 0);
+  });
+
   it('a region placed on it, in frame pixels', () => {
     expect(place({x: 0, y: 33, w: 1920, h: 1080}, REGIONS.message)).toEqual({x: 200, y: 812, w: 1520, h: 80});
     // Half the size: half the pixels.
@@ -65,6 +110,31 @@ describe('white text', () => {
     const white: [number, number, number] = [240, 240, 240];
     const px = frame(400, 120, [20, 20, 40], [[50, 10, 200, 30, white], [30, 60, 300, 35, white], [380, 110, 2, 2, white]]);
     expect(textLines(textMask(px)).map(b => [b.y, b.h])).toEqual([[4, 42], [54, 47]]);
+  });
+
+  it("a line with specks of the scene at the region's edge: from the message's margin on, where a gap parts them (7 Dec)", () => {
+    const white: [number, number, number] = [240, 240, 240];
+    /** Letters 10 px wide, 4 px apart, from `x` to `to`. */
+    const letters = (x: number, to: number): [number, number, number, number, [number, number, number]][] =>
+      Array.from({length: Math.floor((to - x) / 14)}, (_, k) => [x + k * 14, 20, 10, 30, white]);
+    const left = 103;
+    const lineOf = (px: Pixels) => {
+      const m = textMask(px);
+      return {m, line: textLines(m, 14).find(b => b.h >= 18)!};
+    };
+    // A white Pokémon's lit edge at the far left, then the message from its margin: the line boxed from the edge.
+    const specks = lineOf(frame(800, 80, [20, 20, 40], [[2, 25, 12, 20, white], ...letters(left, 600)]));
+    expect(specks.line.x).toBe(0);
+    expect(fromMargin(specks.m, specks.line, left, 1)).toMatchObject({x: left - 6, w: specks.line.w - (left - 6)});
+    // Text running in from further left (a panel's), no gap before the margin: not the message.
+    const running = lineOf(frame(800, 80, [20, 20, 40], letters(5, 600)));
+    expect(fromMargin(running.m, running.line, left, 1)).toBeNull();
+    // Scenery: a few lit bits from the margin on, not letters.
+    const scenery = lineOf(frame(800, 80, [20, 20, 40], [[2, 25, 12, 20, white], [left, 30, 6, 6, white], [left + 70, 25, 8, 10, white], [400, 20, 60, 30, white]]));
+    expect(fromMargin(scenery.m, scenery.line, left, 1)).toBeNull();
+    // More of the scene than message at the left: not cut off.
+    const lots = lineOf(frame(800, 80, [20, 20, 40], [[0, 20, 70, 30, white], ...letters(left, 260)]));
+    expect(fromMargin(lots.m, lots.line, left, 1)).toBeNull();
   });
 
   it('the same text with a pixel of jitter is the same; another is not', () => {
@@ -132,6 +202,19 @@ it("the recogniser's answer: repeats and blanks collapsed", () => {
   const logits = new Float32Array(steps.length * 4);
   steps.forEach((c, t) => (logits[t * 4 + c] = 1));
   expect(ctcText(logits, steps.length, 4, dict)).toEqual({text: 'aab b', conf: 1});
+});
+
+it("HP boxes found where they are: the shift that puts the number mid-region, whole (the game's update moved theirs 24)", () => {
+  // A box's number (white strokes on a dark outline) 29 high, at `top`; its region as REGIONS has it from y 100, 58 high.
+  const box = (top: number) => frame(140, 320, [205, 40, 90], [[10, top - 4, 110, 37, [30, 20, 40]], ...[20, 45, 70, 95].map(x => [x, top, 14, 29, [250, 250, 250]] as [number, number, number, number, [number, number, number]])]);
+  const numberAt = (px: Pixels) => (dy: number) => cutOut(px, {x: 0, y: 100 + dy, w: 125, h: 58});
+  // Where REGIONS has it (centred), 24 lower (2 Dec), 8 higher.
+  expect(hpShift(numberAt(box(114)), 1)).toBe(0);
+  expect(hpShift(numberAt(box(138)), 1)).toBe(24);
+  expect(hpShift(numberAt(box(106)), 1)).toBe(-8);
+  // No number: no shift said.
+  expect(hpShift(numberAt(frame(140, 320, [205, 40, 90])), 1)).toBe(null);
+  expect(lower({x: 0.5, y: 0.1, w: 0.1, h: 0.05}, 24).y).toBeCloseTo(0.1 + 24 / 1080);
 });
 
 it("light in the scene behind isn't text; the game's outlined text is", () => {

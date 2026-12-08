@@ -138,15 +138,17 @@ export interface Match<T> {
   score: number;
   /** It fit best without a trailing "s": "garchomps" (Garchomp's) is followed by its item or ability. */
   possessive?: boolean;
+  /** Spelled exactly as the name (with or without a possessive "s"). */
+  exact?: boolean;
 }
 
 /** Every candidate for the 1–3 words at `i`, best first, each with the words that fit it best. */
 export function rankAt<T>(words: string[], i: number, cands: Named<T>[], opts: MatchOptions = {}): Match<T>[] {
   const best = new Map<T, Match<T>>();
   if (opts.stop?.has(words[i] ?? '')) return [];
-  const keep = (value: T, len: number, score: number, possessive = false) => {
+  const keep = (value: T, len: number, score: number, possessive = false, exact = false) => {
     const cur = best.get(value);
-    if (!cur || score > cur.score || (score === cur.score && len < cur.len)) best.set(value, {value, len, score, possessive});
+    if (!cur || score > cur.score || (score === cur.score && len < cur.len)) best.set(value, {value, len, score, possessive, ...(exact ? {exact} : {})});
   };
   for (let n = 1; n <= 3 && i + n <= words.length; n++) {
     // A name doesn't run on past a number or a common word: "Celtic 3 Metagross" is two names.
@@ -158,7 +160,7 @@ export function rankAt<T>(words: string[], i: number, cands: Named<T>[], opts: M
       const scores = forms.map(f => likeness(f, c.key, opts));
       // By spelling, not sound: "metagrosss" sounds like Metagross but is Metagross's.
       const possessive = forms.length > 1 && similarity(forms[1], c.key) > similarity(forms[0], c.key);
-      keep(c.value, n, Math.max(...scores) + (c.bonus ?? 0), possessive);
+      keep(c.value, n, Math.max(...scores) + (c.bonus ?? 0), possessive, forms.includes(c.key));
     }
   }
   if (opts.prefix) {
@@ -174,11 +176,16 @@ export function rankAt<T>(words: string[], i: number, cands: Named<T>[], opts: M
  * (`min`) and ahead of the next-best different candidate by `margin`. A trailing "s" is
  * also tried without it, for possessives ("salamences intimidate"). A longer name that fits
  * about as well as a shorter one from the same word is the one said: "Trick Room", not "Trick";
- * "Beat Up", not "Bite" (which sounds like "beat").
+ * "Beat Up", not "Bite" (which sounds like "beat"). Spelled exactly as one candidate and no other, it's that one,
+ * however alike another sounds: Hatterene and Heatran on one team agree in their consonants, and on 5 Dec an exact
+ * "Hatterene" was turned down as unsure (its moves went to others, its send-out to Heatran's box).
  */
 export function matchAt<T>(words: string[], i: number, cands: Named<T>[], min = 0.72, margin = 0.08, opts: MatchOptions = {}): Match<T> | null {
-  const [top, next] = rankAt(words, i, cands, opts);
+  const ranked = rankAt(words, i, cands, opts);
+  const [top, next] = ranked;
   if (!top || top.score < min) return null;
+  const exact = ranked.filter(m => m.exact);
+  if (exact.length && exact.every(m => m.value === exact[0].value) && exact[0].score >= min) return exact[0];
   if (next && top.score - next.score < margin && top.len <= next.len) return null;
   return top;
 }

@@ -1,20 +1,20 @@
 import {describe, expect, it} from 'vitest';
 import ICONS from '../data/icons.gen.json';
 import {
-  colourDistance, colourHistogram, cutOut, genderMark, iconMask, iconTable, IN_SLOT, isOurPanel, isPanel, lookAt, lookAtOurs,
-  noOurSymbol, packColours, placeOurs, previewScreen, rankIcons, SLOT, SLOTS, symbolColour, symbolType, TYPE_NAMES, typeOff, unpackColours,
-  type IconEntry, type Shown, type StoredIcon, type TypeName,
+  colourDistance, colourHistogram, cutOut, GAME_HANDICAP, genderMark, iconMask, iconTable, IN_OUR_SLOT, IN_SLOT, isOurPanel, isPanel, lookAt,
+  lookAtOurIcon, lookAtOurs, noOurSymbol, packColours, placeOurs, previewScreen, rankIcons, SLOT, SLOTS, symbolColour, symbolType, TYPE_NAMES,
+  typeOff, unpackColours, withLearnt, type IconEntry, type Shown, type SlotLook, type StoredIcon, type TypeName,
 } from './preview';
 import type {Pixels} from './vision';
 
 type RGB = [number, number, number];
 const PANEL: RGB = [125, 5, 47];
-/** Scarlet and Violet's type colours, which the game's symbols are. */
+/** The game's type symbols' colours, within a few levels of those measured (7 Dec: Fighting softer than the palette's). */
 const TYPE_COLOUR: Record<TypeName, RGB> = {
-  Normal: [159, 161, 159], Fire: [230, 40, 41], Water: [41, 128, 239], Electric: [250, 192, 0], Grass: [63, 161, 41],
-  Ice: [61, 206, 243], Fighting: [255, 128, 0], Poison: [145, 65, 203], Ground: [145, 81, 33], Flying: [129, 185, 239],
-  Psychic: [239, 65, 121], Bug: [145, 161, 25], Rock: [175, 169, 129], Ghost: [112, 65, 112], Dragon: [80, 96, 225],
-  Dark: [80, 64, 64], Steel: [96, 161, 184], Fairy: [239, 112, 239],
+  Normal: [160, 159, 158], Fire: [230, 40, 41], Water: [41, 128, 239], Electric: [250, 192, 2], Grass: [63, 161, 41],
+  Ice: [79, 211, 243], Fighting: [225, 145, 60], Poison: [140, 63, 197], Ground: [142, 81, 33], Flying: [129, 185, 239],
+  Psychic: [238, 64, 119], Bug: [146, 163, 60], Rock: [187, 186, 158], Ghost: [112, 76, 110], Dragon: [82, 96, 214],
+  Dark: [78, 64, 64], Steel: [116, 160, 177], Fairy: [225, 131, 224],
 };
 
 /** A picture of one colour, with rectangles (and discs: [x, y, r, colour]) painted on it. */
@@ -139,6 +139,50 @@ describe('team preview: their six matched to species', () => {
     expect(rankIcons(look, table).slice(0, 2).map(g => [g.name, g.shiny])).toEqual(expect.arrayContaining([['Raichu', true], ['Manectric', false]]));
   });
 
+  describe("the game's own looks (7 Dec: Regice read as Cryogonal, Showdown's Regice bluer than the game's)", () => {
+    type Blocks = [number, number, number, number, RGB][];
+    // Both pure Ice and genderless: only colours tell them apart.
+    const GAME_REGICE: Blocks = [[30, 20, 70, 70, [205, 235, 240]], [45, 40, 20, 10, [110, 130, 140]]];
+    const SHOWDOWN_REGICE: Blocks = [[30, 20, 70, 70, [70, 160, 235]], [45, 40, 20, 10, [230, 210, 60]]];
+    const SHOWDOWN_CRYOGONAL: Blocks = [[30, 20, 70, 70, [150, 200, 235]], [40, 30, 40, 40, [60, 100, 200]]];
+    const ice = (regice: StoredIcon['game']) => iconTable([
+      {name: 'Regice', types: ['Ice'], gender: 'N', normal: coloursOf(SHOWDOWN_REGICE), shiny: coloursOf(SHOWDOWN_REGICE), game: regice},
+      {name: 'Cryogonal', types: ['Ice'], gender: 'N', normal: coloursOf(SHOWDOWN_CRYOGONAL), shiny: coloursOf(SHOWDOWN_CRYOGONAL)},
+    ]);
+    const look = lookAt(slot([TYPE_COLOUR.Ice], null, GAME_REGICE), 1);
+
+    it('Showdown\'s renders alone: the nearer render wins', () => {
+      expect(rankIcons(look, ice(undefined))[0].name).toBe('Cryogonal');
+    });
+
+    it('its look in the game: that species, by far', () => {
+      const [best, next] = rankIcons(look, ice([coloursOf(GAME_REGICE)]));
+      expect(best.name).toBe('Regice');
+      expect(best.cost).toBeCloseTo(GAME_HANDICAP, 1);
+      expect(next.cost - best.cost).toBeGreaterThan(0.08);
+    });
+
+    it("a game look no nearer than a render, plus the handicap, doesn't beat it: one not seen yet still can be read", () => {
+      const cryogonal = colourDistance(look.colours, unpackColours(coloursOf(SHOWDOWN_CRYOGONAL)));
+      // Regice seen before, looking a little nearer than Cryogonal's render does, but not by the handicap.
+      const table = ice([coloursOf(SHOWDOWN_CRYOGONAL.map(([x, y, w, h]) => [x, y, w, h, [160, 205, 236]]))]);
+      const regice = colourDistance(look.colours, table[0].game[0]);
+      expect(regice).toBeLessThan(cryogonal);
+      expect(regice + GAME_HANDICAP).toBeGreaterThan(cryogonal);
+      expect(rankIcons(look, table)[0].name).toBe('Cryogonal');
+    });
+
+    it('a look learnt in a game played (learnt.ts) joins its game looks: read as it from then on', () => {
+      const learnt = {Regice: [coloursOf(GAME_REGICE)], Missingno: [coloursOf(GAME_REGICE)]};
+      const table = withLearnt(ice(undefined), learnt);
+      expect(table.map(e => e.game.length)).toEqual([1, 0]);
+      expect(rankIcons(look, table)[0].name).toBe('Regice');
+      // One it has already, near enough, isn't added again; another (a shiny, say) is.
+      expect(withLearnt(ice([coloursOf(GAME_REGICE)]), learnt)[0].game).toHaveLength(1);
+      expect(withLearnt(ice([coloursOf(GAME_REGICE)]), {Regice: [coloursOf(SHOWDOWN_CRYOGONAL)]})[0].game).toHaveLength(2);
+    });
+  });
+
   it('the gender mark against a species of one gender', () => {
     const female = lookAt(slot([TYPE_COLOUR.Water, TYPE_COLOUR.Ghost], [225, 25, 45], YELLOW_MOUSE), 1);
     const male = lookAt(slot([TYPE_COLOUR.Water, TYPE_COLOUR.Ghost], [24, 77, 219], YELLOW_MOUSE), 1);
@@ -157,6 +201,72 @@ describe('team preview: their six matched to species', () => {
       expect(Math.hypot(...e.normal)).toBeCloseTo(1, 3);
       expect(Math.hypot(...e.shiny)).toBeCloseTo(1, 3);
     }
+  });
+
+  it("the species seen in games by the game's own looks: 7 Dec's Regice (read as Cryogonal) and 2 Dec's Greninja (as Samurott-Hisui)", () => {
+    const icons = iconTable(ICONS.icons as StoredIcon[]);
+    expect(icons.filter(e => e.game.length).length).toBeGreaterThan(90);
+    // Their slots in those games, as the reader saw them. The table's looks of the two are from these same games, so
+    // this checks they're in and counted; that they work on games of their own is scripts/build-icons.mjs's measure.
+    const slots: [string, SlotLook][] = [
+      ['Regice', {
+        types: [{rgb: [85, 2, 33], white: 0}, {rgb: [79, 212, 240], white: 0.4}], gender: 'N', size: 3881,
+        colours: unpackColours('GgMABAYJAA8GBAAILgsAEAYUACMAAQUHAA4mAQABBiAAMAACBRoAMAAEBQQACQABJQQABgABBUMAXQANBSQAPQAHBQIABgABJQwADwABBVUAgAATBRkALwAIBgEmBgAIBioAVAAOBQoAHQAG'),
+      }],
+      ['Greninja', {
+        types: [{rgb: [40, 127, 237], white: 0.4}, {rgb: [75, 65, 63], white: 0.42}], gender: 'M', size: 1950,
+        colours: unpackColours('GggACgYcAB4AAQUQABAtCABEADoABQACAwoAVgBTAA0ABAMBABoAHQAHAAEkBAADBQcAQgA7AA0ABAMHADIAPAAeAAYEBAAUABQAAgYBHQUABQACBAEAHwAtABkACwQPACoAKgANBSAAMQABBQcACx0DAAMAAgUQACUAFgAJBAcAHQAgAAsFJQA2AAEFCQAOJQYAIgATBQMAFQALBgEAAQ=='),
+      }],
+    ];
+    for (const [name, look] of slots) {
+      const [best, next] = rankIcons(look, icons);
+      expect(best.name).toBe(name);
+      expect(next.cost - best.cost).toBeGreaterThan(0.08);
+    }
+  });
+
+  it("Floette-Eternal by the game's own colours: Showdown has no render of it (its grey Poké Ball read as a shiny Alcremie)", () => {
+    const fairies = iconTable(ICONS.icons as StoredIcon[]).filter(e => e.types.join() === 'Fairy' && e.gender !== 'M');
+    // Its icon at team preview in five games (1 Dec twice, 3, 4 and 6 Dec) the game's text named Floette in later; the
+    // table's colours are from another (scripts/build-icons.mjs).
+    const games = [
+      'GgIADAAHBQwAGgASBQUABwAEJgEGEwA6ADEFIgBjAFUFCgAcABcGAQABHQEAAgYTADUAGAUVAEgAMAUCABsAFwYDAAUlCQArABcFBwA8ACgGDwAOBgQABiUEAC8AGwUFAEIALgYPAAwtAQAoAB4FAgA2ACkGBgAF',
+      'GgIACgAGBQwAGAAUBQkADAALJgEGEgA6ACoFKQBmAFAFEwAcABglAQACBhUAOAAdBRoAQQAyBQUAFQAXBgQABx0BAAEGCgAuABwFBwA1ACsGEQAUBgUACSUGADAAIwUFADkAMAYOAA0GAQABJQIAKQAkBQIAMAArBgUABQ==',
+      'GgQACwAGBQ4AHwAXBQcACQAHLRMANwArBSQAaABcBQsAGgAZLRMAOQAbBRQARQA0BQIAFwAWBgEAAiUIAC8AHQUGADYAKgYOAA8GAgADJQMAMQAhBQMAOwAsBgkACC0BACQAGgUBAC0AIgYCAAI=',
+      'GgQAEAANBQ4AJAAeBQYADAALJgEGEwA+ADMFIQBnAFoFCQAbABgmAgABBQwANAAeBQ8AQQAzBQEAEgAUBgEAAh4CAAEFAgAtACMFAwA3ADAGDgAQBgEAAh4BBgEALQAnBQEAOwAzBg0ADC4YABYGJAAfBgUABA==',
+      'GgIACwAJBQ4AIAAZBQsADgAKJQEAAgYWADsAMQUnAGUAVwABBBAAIAAcAAMGAwABHAEAAwYYADEAGwUZAEAALgABBAQAGAAYAAMFBAAGAAEdAQABBQoAKgAeBQkAMwAqBgwADQYEAAYeAQYGADAAIwUGADoALgYLAAgtAgAoAB4FAgAvACUGBgAE',
+    ];
+    for (const packed of games) {
+      const seen = unpackColours(packed);
+      const [best, next] = fairies
+        .map(e => ({name: e.name, d: Math.min(colourDistance(seen, e.normal), colourDistance(seen, e.shiny))}))
+        .sort((a, b) => a.d - b.d);
+      expect(best.name).toBe('Floette-Eternal');
+      expect(next.d - best.d).toBeGreaterThan(0.3);
+    }
+  });
+});
+
+describe('team preview: our icons while choosing, to learn from (7 Dec)', () => {
+  // Our panel while choosing, and the darker strip its item is on, as measured on 7 Dec.
+  const VIOLET: RGB = [78, 66, 192];
+  const STRIP: RGB = [69, 60, 175];
+  // Navy with a yellow belly (Garchomp's): neither is our violet, nor the yellow-green of a panel picked standing by.
+  const NAVY_SHARK: [number, number, number, number, RGB][] = [[40, 10, 50, 70, [70, 80, 130]], [55, 30, 20, 25, [240, 190, 40]]];
+  const ourIcon = (fill: RGB) => picture(IN_OUR_SLOT.icon.w, IN_OUR_SLOT.icon.h, fill, [[0, 60, 30, 25, STRIP], ...NAVY_SHARK]);
+
+  it('its colours as the same icon of theirs has them: the violet left out, the yellow kept', () => {
+    const ours = lookAtOurIcon(ourIcon(VIOLET))!;
+    const theirs = lookAt(slot([TYPE_COLOUR.Dragon, TYPE_COLOUR.Ground], [24, 77, 219], NAVY_SHARK), 1);
+    expect(colourDistance(ours.colours, theirs.colours)).toBeLessThan(0.05);
+    // Without the yellow (taken for the panel, as a picked one's yellow-green would be), far off.
+    const navy = lookAtOurIcon(picture(IN_OUR_SLOT.icon.w, IN_OUR_SLOT.icon.h, VIOLET, [NAVY_SHARK[0]]))!;
+    expect(colourDistance(navy.colours, theirs.colours)).toBeGreaterThan(0.25);
+  });
+
+  it("a panel that isn't the plain violet (picked, or the stage showing through): not looked at", () => {
+    expect(lookAtOurIcon(ourIcon([180, 197, 70]))).toBeNull();
+    expect(lookAtOurIcon(ourIcon([20, 30, 25]))).toBeNull();
   });
 });
 

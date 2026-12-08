@@ -29,3 +29,9 @@ export function spokenName(species: string) {
   const m = /^(.*?)-Mega(?:-(\w+))?$/.exec(species);
   return m ? `Mega ${m[1]}${m[2] ? ` ${m[2]}` : ''}` : species;
 }
+
+/** Which Mega, short, for a switch: "Mega X", "Mega Z", or plain "Mega" (Garchomp's first). */
+export function megaLabel(forme: string) {
+  const m = /-Mega-(\w+)$/.exec(forme);
+  return m ? `Mega ${m[1]}` : 'Mega';
+}

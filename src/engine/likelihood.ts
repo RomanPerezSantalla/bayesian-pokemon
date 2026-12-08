@@ -7,6 +7,7 @@
  * contradicts everything is caught upstream (posterior.ts) and set aside instead of
  * wiping out the beliefs.
  */
+import LEGAL_ABILITIES from '../data/abilities.gen.json';
 import {toID, isDamagingMove, move as dexMove, type BoostID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
 import type {PokemonSet} from '../data/paste';
@@ -80,19 +81,34 @@ export function preMegaSpecies(gen: Gen, species: string): string {
   return sp?.baseSpecies && /-Mega(-|$)/.test(sp.name) ? sp.baseSpecies : species;
 }
 
-/** My Pokémon as a calc spec, honouring Mega Evolution. */
+/**
+ * My Pokémon as a calc spec, honouring Mega Evolution: the Mega's ability once it has evolved; before, its own. A team
+ * that names the Mega's ability ("Gardevoir-Mega @ Gardevoirite, Ability: Pixilate", as Champions' team sheets show
+ * it) says nothing of the one it has until then: its species' first then (1 Dec: a Gardevoir counted as it is still
+ * turned its Hyper Voice Fairy with Pixilate, and a Charizard so named would have brought Drought's sun with it).
+ */
 export function mySpec(gen: Gen, fmt: FormatData, set: PokemonSet, cond?: MonCondition): MonSpec {
   const mega = cond?.mega ? megaFormeOf(gen, set) : undefined;
   const megaDex = mega ? gen.species.get(toID(mega)) : undefined;
+  const species = megaDex?.name ?? preMegaSpecies(gen, set.species);
   return {
-    species: megaDex?.name ?? preMegaSpecies(gen, set.species),
+    species,
     level: set.level ?? fmt.level,
     nature: set.nature,
     evs: set.evs,
     ivs: set.ivs,
     item: set.item,
-    ability: megaDex ? (Object.values(megaDex.abilities ?? {})[0] as string | undefined) ?? set.ability : set.ability,
+    ability: megaDex ? (Object.values(megaDex.abilities ?? {})[0] as string | undefined) ?? set.ability : ownAbility(gen, species, set.ability),
   };
+}
+
+/**
+ * The ability as the set has it, if this species can have it (all its legal ones: the dex keeps only the first); else
+ * (the Mega's, named before it evolves) its first.
+ */
+function ownAbility(gen: Gen, species: string, ability: string | undefined): string | undefined {
+  const legal = (LEGAL_ABILITIES as Record<string, string[]>)[toID(species)] ?? (Object.values(gen.species.get(toID(species))?.abilities ?? {}) as string[]);
+  return !ability || !legal.length || legal.includes(ability) ? ability : legal[0];
 }
 
 export interface HypView {
@@ -154,7 +170,8 @@ function auras(ctx: Ctx, snap: Snapshot) {
   const found = new Set<string>();
   for (const slot of snap.active.me) {
     if (slot === null) continue;
-    const a = currentAbility(snap.mons[`me${slot}`], ctx.battle.myTeam[slot]?.ability);
+    const set = ctx.battle.myTeam[slot];
+    const a = set && currentAbility(snap.mons[`me${slot}`], mySpec(ctx.gen, ctx.fmt, set, snap.mons[`me${slot}`]).ability);
     if (a) found.add(a);
   }
   for (const slot of snap.active.opp) {
@@ -391,7 +408,8 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       const survives = myItem === 'Focus Sash' || currentAbility(myCond, spec.ability) === 'Sturdy';
       const band = myItem === 'Focus Band';
       const mv = makeMove(gen, ev.move, {crit: hit.crit, hits: hitsOn(ev), targets: ev.targets, metronome, bp: powerFromHistory(gen, battle, ev.actor, ev.move, ev, hit.target)});
-      const multi = (hitsOn(ev) ?? 1) > 1;
+      // More than one hit (one the game rolls the count of and didn't say is at least two): no Focus Sash or Sturdy holds.
+      const multi = mv.hits > 1;
       const times = takenTimes(myCond);
       const endured = enduring(battle, ev, hit.target);
 
@@ -424,8 +442,8 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
         }
         raw[h] = lik;
       }
-      // With the HP before unknown, the reading only resyncs it: no damage evidence.
-      if (!hit.beforeUnknown) out.push({slot, raw, kind: 'damage-dealt', note: `${ev.move} → ${set.species}`});
+      // With the HP before unknown, the reading only resyncs it: no damage evidence (nor through a Protect, in part).
+      if (!hit.beforeUnknown && !hit.pierced) out.push({slot, raw, kind: 'damage-dealt', note: `${ev.move} → ${set.species}`});
 
       // A status the move can't cause on its own points at the attacker's ability.
       if (hit.status && !hit.noEffect) {
@@ -474,7 +492,8 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
     // Either changed in a way the app doesn't follow (Transform…): the damage says nothing of its set.
     if (myCond.odd || oppCond.odd) continue;
     const mv = makeMove(gen, ev.move, {crit: hit.crit, hits: hitsOn(ev), targets: ev.targets, metronome, bp: powerFromHistory(gen, battle, ev.actor, ev.move, ev, hit.target)});
-    const multi = (hitsOn(ev) ?? 1) > 1;
+    // More than one hit (one the game rolls the count of and didn't say is at least two): no Focus Sash or Sturdy holds.
+    const multi = mv.hits > 1;
     const times = takenTimes(oppCond);
     const endured = enduring(battle, ev, hit.target);
     const repr = (fi: number, item: string) => {
@@ -540,7 +559,7 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       }
       trig[h] = t;
     }
-    if (!hit.beforeUnknown) out.push({slot, raw, kind: 'damage-taken', note: `${set.species}'s ${ev.move}`});
+    if (!hit.beforeUnknown && !hit.pierced) out.push({slot, raw, kind: 'damage-taken', note: `${set.species}'s ${ev.move}`});
     if (trig.some(x => x !== 1)) out.push({slot, raw: trig, kind: 'trigger', note: 'item / ability messages'});
   }
   return out;

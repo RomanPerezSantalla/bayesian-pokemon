@@ -148,13 +148,34 @@ function phoneLog() {
 
 // --- build (and rebuild), serve ----------------------------------------------------------------
 
+/**
+ * Earlier builds' files are kept for a day, not emptied out with each rebuild: a page opened before one loads parts of
+ * itself later by their names in its own build (the worker that works the battle out, when the first battle needs it),
+ * and with them gone, its board never came (2 Dec). A reload takes the newest build.
+ */
+const KEEP_MS = 24 * 60 * 60 * 1000;
+function pruneOldBuilds() {
+  const dir = path.join(outDir, 'assets');
+  if (!fs.existsSync(dir)) return;
+  const now = Date.now();
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs > KEEP_MS) fs.rmSync(file);
+    } catch {
+      // In use or gone already: next time.
+    }
+  }
+}
+pruneOldBuilds();
+
 console.log('\n  Building the test copy…');
 const watcher = await build({
   root,
   logLevel: 'warn',
   // Turns the test log on (src/testlog.ts).
   define: {__TEST_LOG__: 'true'},
-  build: {outDir, emptyOutDir: true, watch: {}},
+  build: {outDir, emptyOutDir: false, watch: {}},
 });
 await new Promise((resolve, reject) => {
   let first = true;
@@ -168,6 +189,7 @@ await new Promise((resolve, reject) => {
       if (failed) reject(new Error('the first build failed (see above)'));
       else resolve();
     } else if (!failed) {
+      pruneOldBuilds();
       console.log(`  ${new Date().toLocaleTimeString()}  ↻ rebuilt: reload the page on the phone`);
     }
   });

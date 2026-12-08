@@ -84,18 +84,44 @@ async function fetchLatest(format: OfficialFormat): Promise<OfficialSnapshot> {
   return getJSON<OfficialSnapshot>(`${season.season}/${season.dates[0]}/${format}.json`);
 }
 
+const named = (r: unknown): boolean => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1]);
+const rowsOf = <T>(v: unknown, ok: (r: unknown) => boolean): T[] => (Array.isArray(v) ? (v.filter(ok) as T[]) : []);
+
+/**
+ * A snapshot as the app reads it: each Pokémon's lists there, rows of the expected shape, and its rank a number. The
+ * site's data is someone else's, and gaps happen: on 4 Dec 2026 (M9) Castform, ranked 273rd, came with no held items
+ * at all, and reading it threw, so no battle could be opened in Doubles.
+ */
+export function tidyOfficial(snap: OfficialSnapshot): OfficialSnapshot {
+  const listed = Object.entries(snap.pokemon ?? {}).filter(([, e]) => e && typeof e === 'object');
+  const pokemon: Record<string, OfficialEntry> = {};
+  for (const [name, e] of listed) {
+    const raw = e as unknown as Record<string, unknown>;
+    pokemon[name] = {
+      position: Number.isFinite(raw.position) && (raw.position as number) >= 1 ? (raw.position as number) : listed.length,
+      move: rowsOf(raw.move, named),
+      held_item: rowsOf(raw.held_item, named),
+      ability: rowsOf(raw.ability, named),
+      stat_alignment: rowsOf(raw.stat_alignment, named),
+      stat_points: rowsOf(raw.stat_points, r => Array.isArray(r) && r.every(Number.isFinite)),
+      teammate: rowsOf(raw.teammate, named),
+    };
+  }
+  return {...snap, pokemon};
+}
+
 /** Latest official snapshot, or the cached one if offline; null if never fetched. */
 export async function loadOfficial(format: OfficialFormat, opts: {force?: boolean} = {}): Promise<OfficialSnapshot | null> {
   const key = `/official/${format}`;
   const cached = await cacheGet(key);
-  if (cached && !opts.force && Date.now() - cached.at < MAX_AGE_MS) return cached.data;
+  if (cached && !opts.force && Date.now() - cached.at < MAX_AGE_MS) return tidyOfficial(cached.data);
   try {
     const data = await fetchLatest(format);
     await cachePut(key, {at: Date.now(), data});
-    return data;
+    return tidyOfficial(data);
   } catch (err) {
     console.warn('Official battle data unavailable, using cache:', err);
-    return cached?.data ?? null;
+    return cached?.data ? tidyOfficial(cached.data) : null;
   }
 }
 

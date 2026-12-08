@@ -85,21 +85,35 @@ function Abilities({m, mega}: {m: MonSummary; mega: boolean}) {
 
 /**
  * Whether the damage and Speed below count it as Mega Evolving this turn, and why: it has the stone
- * (so it may), or it let a turn go by without (so it may not). The other way round is a tap away.
+ * (so it may), or it let a turn go by without (so it may not). The other way round is a tap away; where it
+ * could be more than one Mega (Charizard's X and Y), so is each other one, counted with its own moves and stats.
  */
-function MegaNote({m, onSwitch}: {m: MegaCount; onSwitch?: () => void}) {
-  const stone = m.p >= 0.995 ? 'it has the stone' : `${pct(m.p)} it has the stone`;
+function MegaNote({m, onPlan}: {m: MegaCount; onPlan?: (v: boolean | string) => void}) {
+  const stone = m.formes
+    ? m.formes.map(f => `${spokenName(f.name)} ${pct(f.p)}`).join(', ')
+    : m.p >= 0.995 ? 'it has the stone' : `${pct(m.p)} it has the stone`;
   const passed = m.passed ? `it didn't Mega Evolve on turn ${m.passed}` : '';
   const text = m.counted
-    ? m.chosen
-      ? `Counts it as ${spokenName(m.forme)}, as you said (${stone}${passed ? `; ${passed}` : ''}).`
-      : `Counts it as ${spokenName(m.forme)} (${stone}): Mega Evolution comes before anyone moves, if it does.`
+    ? m.named
+      ? `Counts it as ${spokenName(m.forme)}, as you said: its moves and stats (${stone}${passed ? `; ${passed}` : ''}).`
+      : m.chosen
+        ? `Counts it as ${spokenName(m.forme)}, as you said (${stone}${passed ? `; ${passed}` : ''}).`
+        : `Counts it as ${spokenName(m.forme)} (${stone}): Mega Evolution comes before anyone moves, if it does.`
+    : m.settled
+      ? `Counts it as it is this turn: its moves have begun, and Mega Evolution comes before them (${stone}; it may next turn).`
     : m.chosen
       ? `Counts it as it is, as you said (${stone}).`
-      : `Counts it as it is: ${passed}, though ${stone} (it may yet).`;
+      : `Counts it as it is: ${passed}, though ${m.formes ? `it could be ${stone}` : stone} (it may yet).`;
+  const others = m.formes?.filter(f => !(m.counted && f.name === m.forme)) ?? [];
   return (
     <div className="note">
-      {text} {onSwitch && <button className="btn sm ghost" onClick={onSwitch}>{m.counted ? 'count it as it is' : 'count it as Mega'}</button>}
+      {text}
+      {onPlan && !m.settled && (m.counted || !m.formes) && (
+        <> <button className="btn sm ghost" onClick={() => onPlan(!m.counted)}>{m.counted ? 'count it as it is' : 'count it as Mega'}</button></>
+      )}
+      {onPlan && !m.settled && others.map(f => (
+        <span key={f.name}> <button className="btn sm ghost" onClick={() => onPlan(f.name)}>count it as {spokenName(f.name)}</button></span>
+      ))}
     </div>
   );
 }
@@ -137,7 +151,7 @@ export function Intel({fmt, gen, battle, result, slot, onMegaPlan}: {
       {conflicts.map((n, i) => <div key={i} className="note alert">⚠ {n.note}</div>)}
 
       {mu?.mega && (
-        <MegaNote m={mu.mega} onSwitch={onMegaPlan && (() => onMegaPlan({...battle.megaPlan, opp: {...battle.megaPlan?.opp, [slot]: !mu.mega!.counted}}))} />
+        <MegaNote m={mu.mega} onPlan={onMegaPlan && (v => onMegaPlan({...battle.megaPlan, opp: {...battle.megaPlan?.opp, [slot]: v}}))} />
       )}
 
       {mu && (
@@ -161,9 +175,10 @@ export function Intel({fmt, gen, battle, result, slot, onMegaPlan}: {
         </div>
       )}
       <div className="section">
-        <h3>Moves</h3>
+        {/* As the board's hits take them: as the Mega counted, where it could be more than one. */}
+        <h3>Moves{mu?.moves && mu.mega?.counted ? ` as ${spokenName(mu.mega.forme)}` : ''}</h3>
         <div className="dist">
-          {m.moves.filter(x => x.p > 0).slice(0, 8).map(x => (
+          {(mu?.moves ?? m.moves).filter(x => x.p > 0).slice(0, 8).map(x => (
             <DistRow key={x.name} name={<span className="with-icon"><TypeTab type={moveType(x.name)} /><span className="nm">{x.revealed ? <b>{x.name}</b> : x.name}</span></span>}
               p={x.p} prior={x.revealed ? undefined : x.prior} certain={x.revealed} />
           ))}

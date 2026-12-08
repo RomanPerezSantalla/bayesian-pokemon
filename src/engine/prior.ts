@@ -87,6 +87,12 @@ const SEED_ALONE = 0.05;
 const SEED_MAX = 0.85;
 /** At most this much for all seeds together. */
 const SEEDS_MAX = 0.95;
+/** Abilities that do something only beside a certain teammate: Tatsugiri's Commander, with a Dondozo to go into. */
+const PARTNER_ABILITIES: Record<string, string> = {Commander: 'Dondozo'};
+/** One of those with no such teammate on its team: this share of its usage. */
+const PARTNER_ALONE = 0.02;
+/** Most one gets even beside its teammate (a Storm Drain Tatsugiri beside a Dondozo isn't unheard of). */
+const PARTNER_MAX = 0.95;
 
 // Generic spreads in Stat Point units; scaled to EVs for other gens.
 const TEMPLATES: [number[], string[]][] = [
@@ -280,6 +286,27 @@ function seedsForTeam(fmt: FormatData, forme: string, preview: string, teammates
   return names.map((n, k) => [n, SEEDS[n] ? seeds.get(n)! * scale : probs[k] * restScale]);
 }
 
+/**
+ * An ability that does something only beside a certain teammate (Commander: a Dondozo for Tatsugiri to go into). Its
+ * usage share mixes teams that have one with teams that don't (Commander on 44.7% of Droopy Tatsugiri the first day of
+ * Regulation M-D, 69–89% by forme since), so as for terrain seeds: with that teammate in their six, as likely as on
+ * the teams that have one (its share over how often its team has one, as far as PARTNER_MAX); without, next to never.
+ * Its other abilities share what's left as they did.
+ */
+function abilitiesForTeam(fmt: FormatData, forme: string, teammates: string[], list: [string, number][]): [string, number][] {
+  const [names, probs] = normalized(list);
+  const i = names.findIndex(n => PARTNER_ABILITIES[n]);
+  if (i < 0) return list;
+  const partner = PARTNER_ABILITIES[names[i]];
+  const m = probs[i];
+  const sd = fmt.species[forme];
+  const usual = (sd?.partners?.length ? sd.partners : sd?.teammates ?? []).find(([t]) => t === partner)?.[1] ?? 0;
+  const q = Math.max(usual, m / PARTNER_MAX, 0.02);
+  const p = teammates.includes(partner) ? Math.min(PARTNER_MAX, (m * (1 - PARTNER_ALONE * (1 - q))) / q) : PARTNER_ALONE * m;
+  const rest = 1 - m;
+  return names.map((n, k) => [n, k === i ? p : rest > 0 ? (probs[k] * (1 - p)) / rest : 0]);
+}
+
 const spaceCache = new Map<string, MonSpace>();
 
 export function buildMonSpace(
@@ -330,6 +357,7 @@ export function buildMonSpace(
     if (!abilityList.length) abilityList = legal.map(a => [a, 1] as [string, number]);
     abilityList = withExtras(abilityList, extras.abilities.filter(a => a !== megaAbility && isLegal(a)), 0.01);
     abilityList = withExtras(abilityList, legal, 0.003);
+    abilityList = abilitiesForTeam(fmt, name, teammates, abilityList);
     const [abilities, abilityP] = normalized(abilityList);
 
     const {spreads, probs, kinds} = buildSpreads(gen, sd, `${fmt.id}:${name}`);

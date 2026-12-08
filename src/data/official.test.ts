@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {onRequestGet, type Context} from '../../functions/official/[[path]]';
+import type {FormatInfo} from './format';
+import {fuse, type Structure} from './fuse';
 import {loadOfficial} from './official';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
@@ -98,5 +102,23 @@ describe('loading the Battle Data', () => {
       '/official/index.json', 'https://championsbattledata.com/data/meta/index.json',
       '/official/M6/22_09_2026/Doubles.json', 'https://championsbattledata.com/data/meta/M6/22_09_2026/Doubles.json',
     ]);
+  });
+
+  it('a Pokémon listed without one of its lists has it empty, and the format still loads (4 Dec: Castform, no held items)', async () => {
+    const data = (f: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../public/data', f), 'utf8'));
+    const info = (data('formats.json').formats as FormatInfo[]).find(f => f.id === 'champions-doubles')!;
+    const structure = data('structure-doubles.json') as Structure;
+    const castform = {
+      position: 273, move: [['Weather Ball', 90, 1], ['Protect', 60, 2]], ability: [['Forecast', 100, 1]],
+      stat_alignment: [['Modest', 100, 'spa', 'atk', 1]], stat_points: [[50, 2, 0, 0, 32, 0, 32, 1], ['?']], teammate: [['Torkoal', 1]],
+    };
+    const gap = {season: 'M9', date: '04_12_2026', format: 'Doubles', pokemon: {Castform: castform}};
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => json(url.endsWith('index.json') ? index : gap)));
+    const got = (await loadOfficial('Doubles', {force: true}))!;
+    expect(got.pokemon.Castform.held_item).toEqual([]);
+    expect(got.pokemon.Castform.stat_points).toEqual([[50, 2, 0, 0, 32, 0, 32, 1]]);
+    const fused = fuse(info, structure, got);
+    expect(fused.species.Castform.itemsOther).toBe(1);
+    expect(fused.species.Castform.moves.map(([m]) => m)).toContain('Weather Ball');
   });
 });

@@ -1,6 +1,6 @@
 import type {SpeedMatchup, SpeedProfile} from '../../engine/predict';
 import type {InferResult} from '../../engine/worker';
-import type {Battle} from '../../engine/types';
+import type {Battle, MonRef} from '../../engine/types';
 import {pBefore, predictedOrder} from './order';
 import {pct} from '../common';
 import {speedVerdict} from './verdict';
@@ -55,8 +55,9 @@ export function SpeedVerdicts({battle, oppName, speed, profile, trickRoom, skip 
 }
 
 /** Who moves first among everyone on the field (same-priority moves), at a glance. */
-export function SpeedOrder({battle, result}: {battle: Battle; result: InferResult | null}) {
-  const sorted = predictedOrder(battle, result);
+/** `skip`: those that don't move this turn (those a what-if switches out, either side's). */
+export function SpeedOrder({battle, result, skip = []}: {battle: Battle; result: InferResult | null; skip?: MonRef[]}) {
+  const sorted = predictedOrder(battle, result).filter(r => !skip.some(x => x.side === r.ref.side && x.slot === r.ref.slot));
   if (sorted.length < 2) return null;
   const tr = battle.live.field.trickRoom;
   return (

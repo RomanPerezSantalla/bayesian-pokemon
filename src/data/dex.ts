@@ -16,10 +16,112 @@ export function getGen(num: GenerationNum): Gen {
   let gen = gens.get(num);
   if (!gen) {
     gen = Generations.get(num);
-    if (num === 0) completeChampionsMoves(gen);
+    if (num === 0) {
+      completeChampionsMoves(gen);
+      addRegulationMD(gen);
+      fixMegaAbilities(gen);
+    }
     gens.set(num, gen);
   }
   return gen;
+}
+
+/**
+ * Regulation M-D (2 Dec 2026 – 3 Mar 2027), which @smogon/calc 0.12's Champions data predates: its 23 Pokémon (24 with
+ * Tatsugiri's forms), its four Megas, the items it allows again (Choice Band and Specs, Assault Vest, Weakness Policy…;
+ * the in-game data's shares of those were dropped as unknown) and its Pokémon's own moves (Luster Purge went unread). All
+ * from the calc's own Scarlet and Violet data, which has the Megas' stats already, with their abilities as Showdown has
+ * them: Mega Heatran's Water Compaction, Mega Tatsugiri's new Special Order (+1 Sp. Atk as it comes in or evolves).
+ * Remove once the calc's Champions data has them.
+ */
+export const REG_MD = {
+  species: [
+    'Porygon-Z', 'Grumpig', 'Flygon', 'Zangoose', 'Seviper', 'Kecleon', 'Regirock', 'Regice', 'Registeel', 'Regigigas',
+    'Latias', 'Latias-Mega', 'Latios', 'Latios-Mega', 'Heatran', 'Heatran-Mega', 'Cryogonal', 'Cobalion', 'Terrakion',
+    'Virizion', 'Regieleki', 'Regidrago', 'Dondozo', 'Tatsugiri', 'Tatsugiri-Droopy', 'Tatsugiri-Stretchy',
+    'Tatsugiri-Curly-Mega', 'Tatsugiri-Droopy-Mega', 'Tatsugiri-Stretchy-Mega', 'Flamigo', 'Grafaiai',
+    // In the in-game data from M-D's first days (ranked above Greninja), though not in Showdown's list then; team preview
+    // shows it as Greninja (src/data/fuse.ts SHOWN_AS).
+    'Greninja-Bond',
+  ],
+  megaAbility: {
+    'Heatran-Mega': 'Water Compaction', 'Tatsugiri-Curly-Mega': 'Special Order', 'Tatsugiri-Droopy-Mega': 'Special Order',
+    'Tatsugiri-Stretchy-Mega': 'Special Order',
+  } as Record<string, string>,
+  items: [
+    'Choice Band', 'Choice Specs', 'Assault Vest', 'Weakness Policy', 'Flame Orb', 'Toxic Orb', 'Mirror Herb', 'Adrenaline Orb',
+    'Heatranite', 'Latiosite', 'Latiasite', 'Tatsugirinite',
+  ],
+  /** Their abilities, all of them (the calc keeps only each one's first). */
+  abilities: [
+    'Download', 'Adaptability', 'Analytic', 'Thick Fat', 'Own Tempo', 'Gluttony', 'Levitate', 'Immunity', 'Toxic Boost',
+    'Shed Skin', 'Infiltrator', 'Color Change', 'Protean', 'Clear Body', 'Sturdy', 'Ice Body', 'Light Metal', 'Slow Start',
+    'Flash Fire', 'Flame Body', 'Water Compaction', 'Justified', 'Transistor', "Dragon's Maw", 'Unaware', 'Oblivious',
+    'Water Veil', 'Commander', 'Storm Drain', 'Scrappy', 'Tangled Feet', 'Costar', 'Unburden', 'Poison Touch', 'Prankster',
+    'Battle Bond',
+  ],
+  /**
+   * The moves they learn in Scarlet and Violet that no Pokémon in Champions before learnt there: the rest of theirs
+   * Champions has already, or left out for everyone (Tera Blast, Swift, Take Down… 43 of them).
+   */
+  moves: [
+    'Luster Purge', 'Mist Ball', 'Magma Storm', 'Crush Grip', 'Thunder Cage', 'Dragon Energy', 'Order Up', 'Doodle',
+    'Conversion', 'Conversion 2',
+  ],
+};
+
+/**
+ * Megas whose ability @smogon/calc 0.12's Champions data has wrong (its regular forme's), as the game's Battle Data has
+ * them, every one of each (6 Dec: Mega Skarmory was taken to have Keen Eye). Remove once the calc has them right.
+ */
+export const MEGA_ABILITY_FIXES: Record<string, string> = {'Skarmory-Mega': 'Stalwart', 'Hawlucha-Mega': 'No Guard'};
+
+function fixMegaAbilities(gen: Gen) {
+  type Specie = NonNullable<ReturnType<Gen['species']['get']>>;
+  const store = gen.species;
+  const fixed = new Map<string, Specie>();
+  for (const [name, ability] of Object.entries(MEGA_ABILITY_FIXES)) {
+    const s = store.get(toID(name));
+    if (s) fixed.set(s.id, {...s, abilities: {0: ability}} as Specie);
+  }
+  (gen as unknown as {species: unknown}).species = {
+    get: (id: Parameters<typeof store.get>[0]) => fixed.get(id) ?? store.get(id),
+    *[Symbol.iterator]() {
+      for (const s of store) yield fixed.get(s.id) ?? s;
+    },
+  } as typeof store;
+}
+
+/** What the calc's Champions tables don't have yet, put in front of them (see REG_MD). */
+function addRegulationMD(gen: Gen) {
+  const sv = Generations.get(9);
+  type Entry = {id: string};
+  const extend = <T extends Entry>(store: Iterable<T> & {get(id: string): T | undefined}, extra: T[]) => {
+    const more = new Map(extra.filter(x => !store.get(x.id)).map(x => [x.id, x]));
+    if (!more.size) return store;
+    return {
+      get: (id: string) => store.get(id) ?? more.get(id),
+      *[Symbol.iterator]() {
+        yield* store;
+        yield* more.values();
+      },
+    } as typeof store;
+  };
+  const species = REG_MD.species.map(name => {
+    const s = sv.species.get(toID(name));
+    if (!s) return undefined;
+    const ability = REG_MD.megaAbility[name];
+    return ability ? {...s, abilities: {0: ability}} : s;
+  }).filter((s): s is NonNullable<typeof s> => !!s);
+  const items = REG_MD.items.map(name => sv.items.get(toID(name))).filter((i): i is NonNullable<typeof i> => !!i);
+  const abilities = REG_MD.abilities.map(name => sv.abilities.get(toID(name))).filter((a): a is NonNullable<typeof a> => !!a);
+  abilities.push({kind: 'Ability', id: 'specialorder', name: 'Special Order'} as unknown as (typeof abilities)[number]);
+  const moves = REG_MD.moves.map(name => sv.moves.get(toID(name))).filter((m): m is NonNullable<typeof m> => !!m);
+  const g = gen as unknown as Record<'species' | 'items' | 'abilities' | 'moves', unknown>;
+  g.species = extend(gen.species, species as unknown as Parameters<typeof extend>[1]);
+  g.items = extend(gen.items, items as unknown as Parameters<typeof extend>[1]);
+  g.abilities = extend(gen.abilities, abilities as unknown as Parameters<typeof extend>[1]);
+  g.moves = extend(gen.moves, moves as unknown as Parameters<typeof extend>[1]);
 }
 
 /**

@@ -1,8 +1,9 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {STAT_LABELS, STAT_IDS, evBudget, evCap, getGen, species as dexSpecies, move as dexMove, toID, usesStatPoints, type Gen} from '../data/dex';
 import {exportTeam, fetchPokepaste, parseTeam, pokepasteId, type PokemonSet} from '../data/paste';
 import {useStore, type SavedTeam} from '../state/store';
 import {Sprite, useFormatIndex} from './common';
+import {clearGameDraft, noteSaved, pasteOf, reviewGameTeam, useGameDraft, useGameTeam, useGameTeamSaved, wasSaved, type GameTeam} from './gameTeams';
 
 const SAMPLE = `Incineroar @ Sitrus Berry
 Ability: Intimidate
@@ -66,14 +67,34 @@ export function SetCard({gen, set}: {gen: Gen; set: PokemonSet}) {
   );
 }
 
-function TeamEditor({team, onDone}: {team: SavedTeam | null; onDone(id?: string): void}) {
+/** What's unsure about a team read off the game, set by set, to check before saving it. */
+function GameNote({gt}: {gt: GameTeam}) {
+  const unsure = gt.sets.flatMap((g, k) => g.unsure.map(u => `${k + 1}. ${g.set.species}: ${u}`));
+  return (
+    <div className="game-note small">
+      <div>
+        Read from the game’s team details{gt.name.trim() ? ` (“${gt.name.trim()}”)` : ''}: {unsure.length ? 'check these, then save.' : 'all read cleanly. Save to keep it.'}
+      </div>
+      {unsure.map(u => (
+        <div key={u} className="warn">⚠ {u}</div>
+      ))}
+    </div>
+  );
+}
+
+function TeamEditor({team, draft, onDone}: {team: SavedTeam | null; draft?: GameTeam; onDone(id?: string): void}) {
   const {formats} = useFormatIndex();
   const saveTeam = useStore(s => s.saveTeam);
   const deleteTeam = useStore(s => s.deleteTeam);
   const setView = useStore(s => s.setView);
-  const [name, setName] = useState(team?.name ?? 'New team');
+  const fromScreen = useGameTeam();
+  const lastSaved = useGameTeamSaved();
+  const teams = useStore(s => s.teams);
+  const [name, setName] = useState(team?.name ?? (draft?.name.trim() || 'New team'));
   const [formatId, setFormatId] = useState(team?.formatId ?? '');
-  const [paste, setPaste] = useState(team?.paste ?? '');
+  const [paste, setPaste] = useState(draft ? pasteOf(draft) : (team?.paste ?? ''));
+  // A team read off the game opens as a new team (TeamsPage), never in a saved one.
+  const fromGame = draft ?? null;
   const [url, setUrl] = useState('');
   const [status, setStatus] = useState<string | null>(null);
 
@@ -101,6 +122,8 @@ function TeamEditor({team, onDone}: {team: SavedTeam | null; onDone(id?: string)
 
   const save = () => {
     const id = saveTeam({id: team?.id, name: name.trim() || 'Untitled', formatId: fid, paste, sets});
+    if (fromGame) noteSaved(fromGame, id);
+    clearGameDraft();
     onDone(id);
     return id;
   };
@@ -121,9 +144,16 @@ function TeamEditor({team, onDone}: {team: SavedTeam | null; onDone(id?: string)
           style={{flex: 1}} onKeyDown={e => e.key === 'Enter' && importUrl()}
         />
         <button className="btn" onClick={importUrl}>Import pokepaste</button>
+        {fromScreen && fromScreen !== fromGame && !wasSaved(fromScreen, lastSaved, teams) && (
+          <button className="btn" onClick={() => reviewGameTeam(fromScreen)}
+            title="A new team: the one whose details were last open in the game, while capturing it (Moves & More and Stats tabs)">
+            New team from the game{fromScreen.name.trim() ? ` (“${fromScreen.name.trim()}”)` : ''}
+          </button>
+        )}
         {!paste && <button className="btn ghost" onClick={() => setPaste(SAMPLE)}>Load example</button>}
       </div>
       {status && <div className="small muted">{status}</div>}
+      {fromGame && <GameNote gt={fromGame} />}
       <textarea
         rows={14} value={paste} onChange={e => setPaste(e.target.value)}
         placeholder={'Paste a team in Showdown export format…\n\nGarchomp @ Life Orb\nAbility: Rough Skin\nEVs: 2 HP / 32 Atk / 32 Spe\nJolly Nature\n- Dragon Claw\n…'}
@@ -177,6 +207,20 @@ export function TeamsPage({teamId}: {teamId?: string}) {
   const [editing, setEditing] = useState<string | 'new' | undefined>(teamId ?? (teams.length ? teams[0].id : 'new'));
   const current = editing && editing !== 'new' ? teams.find(t => t.id === editing) ?? null : null;
   const {formats} = useFormatIndex();
+  // A team read off the game, to check: always as a new team (an older version is the player's to delete).
+  const draft = useGameDraft();
+  // Only when one comes to be checked: saving it mustn't move the editor.
+  useEffect(() => {
+    if (draft) setEditing('new');
+  }, [draft]);
+  // Saved from the capture panel while open here: shown saved, so it isn't saved twice.
+  const saved = useGameTeamSaved();
+  useEffect(() => {
+    if (!saved || !draft || saved.reading !== draft) return;
+    clearGameDraft();
+    setEditing(saved.id);
+  }, [saved]);
+  const drafting = draft && editing === 'new' ? draft : undefined;
 
   return (
     <div className="teams-layout">
@@ -184,7 +228,10 @@ export function TeamsPage({teamId}: {teamId?: string}) {
         <div className="row">
           <h2>Your teams</h2>
           <div className="spacer" />
-          <button className="btn sm" onClick={() => setEditing('new')}>+ New</button>
+          <button className="btn sm" onClick={() => {
+            clearGameDraft();
+            setEditing('new');
+          }}>+ New</button>
         </div>
         <div className="small muted">
           Saved only in this browser. <button className="link-btn" onClick={() => setView({page: 'battles'})}>Back up or restore</button>
@@ -193,7 +240,10 @@ export function TeamsPage({teamId}: {teamId?: string}) {
           {teams.map(t => {
             const gen = getGen(formats?.find(f => f.id === t.formatId)?.gen ?? 0);
             return (
-              <div key={t.id} className={`team-item${editing === t.id ? ' on' : ''}`} onClick={() => setEditing(t.id)}>
+              <div key={t.id} className={`team-item${editing === t.id ? ' on' : ''}`} onClick={() => {
+                if (t.id !== editing) clearGameDraft();
+                setEditing(t.id);
+              }}>
                 <div style={{fontWeight: 600}}>{t.name}</div>
                 <div className="row" style={{gap: 0}}>
                   {t.sets.map((s, i) => (
@@ -212,7 +262,10 @@ export function TeamsPage({teamId}: {teamId?: string}) {
           {!teams.length && <div className="small muted">No teams yet: paste one on the right.</div>}
         </div>
       </div>
-      <TeamEditor key={editing} team={current} onDone={id => setEditing(id ?? 'new')} />
+      <TeamEditor
+        key={`${editing}${drafting ? `:${drafting.at}` : ''}`} team={current} draft={drafting}
+        onDone={id => setEditing(id ?? 'new')}
+      />
     </div>
   );
 }

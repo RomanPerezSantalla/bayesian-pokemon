@@ -165,6 +165,17 @@ const HANDLED: Record<string, () => void> = {
   'Grassy Seed': () => seed('Grassy Seed', 'Grassy', 'Body Slam'),
   'Psychic Seed': () => seed('Psychic Seed', 'Psychic', 'Flamethrower'),
   'Misty Seed': () => seed('Misty Seed', 'Misty', 'Flamethrower'),
+  // Allowed again in Regulation M-D.
+  // The stat ×1.5 (not the damage: the formula's +2 keeps a small hit a little under).
+  'Choice Band': () => statRatio('Choice Band', 'Body Slam', 'Flamethrower'),
+  'Choice Specs': () => statRatio('Choice Specs', 'Flamethrower', 'Body Slam'),
+  'Assault Vest': () => {
+    const a = mon('Kangaskhan', 'Early Bird');
+    const r = top(a, mon('Snorlax', 'Immunity', 'Assault Vest'), 'Flamethrower') / top(a, mon('Snorlax', 'Immunity'), 'Flamethrower');
+    expect(r, 'special hits about a third less').toBeGreaterThan(0.64);
+    expect(r).toBeLessThan(0.72);
+    expect(top(a, mon('Snorlax', 'Immunity', 'Assault Vest'), 'Body Slam'), 'physical ones as before').toBe(top(a, mon('Snorlax', 'Immunity'), 'Body Slam'));
+  },
 };
 
 /** Items with nothing the app works out from them, and why. */
@@ -184,12 +195,27 @@ const NOT_MODELLED: Record<string, string> = {
   'Shell Bell': 'the healing is a share of damage dealt, so the HP is read, not worked out',
   'Leppa Berry': 'PP are not tracked',
   'Persim Berry': 'confusion is not tracked',
+  // Allowed again in Regulation M-D: each says what it did, and that is read.
+  'Weakness Policy': 'its Attack and Sp. Atk +2 are read from the game\x27s lines when it goes off',
+  'Flame Orb': 'the burn it gives is read from the game\x27s line',
+  'Toxic Orb': 'the poisoning it gives is read from the game\x27s line',
+  'Mirror Herb': 'the stat changes it copies are read from the game\x27s lines',
+  'Adrenaline Orb': 'the Speed it gives after an Intimidate is read from the game\x27s line',
 };
 
 function lasts(item: string, move: string, key: string, turns: number) {
   const {b, ctx} = battleWith(item);
   const after = applyAction(ctx, b.live, act(b, ME, move, []));
   expect(after.field.turns?.[key], `${move} with ${item}`).toBe(turns);
+}
+
+/** Its move category's stat ×1.5, the other's untouched. */
+function statRatio(item: string, boosted: string, other: string) {
+  const t = mon('Snorlax', 'Immunity');
+  const r = top(mon('Kangaskhan', 'Early Bird', item), t, boosted) / top(mon('Kangaskhan', 'Early Bird'), t, boosted);
+  expect(r).toBeGreaterThan(1.4);
+  expect(r).toBeLessThan(1.55);
+  expect(top(mon('Kangaskhan', 'Early Bird', item), t, other)).toBe(top(mon('Kangaskhan', 'Early Bird'), t, other));
 }
 
 function ratio(item: string, move: string, defender: string, want: number) {
@@ -204,7 +230,8 @@ function seed(item: string, terrain: 'Electric' | 'Grassy' | 'Psychic' | 'Misty'
 }
 
 describe('every item in Champions', () => {
-  it('is here: 166 items', () => expect(ITEMS.length).toBe(166));
+  // 166 through Regulation M-C; M-D allowed 8 again and added 4 Mega Stones.
+  it('is here: 178 items', () => expect(ITEMS.length).toBe(178));
 
   describe.each(ITEMS)('%s', item => {
     const it_ = gen.items.get(toID(item))!;

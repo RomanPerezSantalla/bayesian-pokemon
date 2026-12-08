@@ -11,7 +11,9 @@
  *    model's stand-ins;
  *  - teammates, by rank (their shares estimated, see RANK_SHARE).
  * From Showdown, only what the in-game data can't say at all: how a Mega forme's moves and spreads
- * differ from the base species' (it lists them pooled: a Mega X and a Mega Y fight differently),
+ * differ from the base species' (it lists them pooled: a Mega X and a Mega Y fight differently), and
+ * for a forme that's under half its species, its own where the pooled lists hardly show it (Mega
+ * Charizard X, 1.3% of Charizard: its Dragon Claw and physical spreads aren't among Charizard's ten);
  * the share each teammate rank stands for, and species the in-game data doesn't list.
  */
 import {alignmentFit, getGen, toID, STAT_IDS, type Gen} from './dex';
@@ -28,6 +30,13 @@ export interface Structure {
 }
 
 const ALIASES: Record<string, string> = {Aegislash: 'Aegislash-Shield'};
+
+/**
+ * Formes the in-game data lists apart that team preview shows as another species (its icon, types and gender): put in
+ * that one's preview, each listing's formes weighted by its usage. Greninja-Bond (Battle Bond), new in M-D, ranked 66th
+ * on 3 Dec to Greninja's 90th, and Mega Evolves more often (42% hold Greninjite, 9% of Greninja).
+ */
+export const SHOWN_AS: Record<string, string> = {'Greninja-Bond': 'Greninja'};
 
 /**
  * How often the teammate at each rank of the in-game list is on the team: the median share at that
@@ -62,21 +71,29 @@ function balanceAlignments(rows: {p: number; pairs: [string, number][]}[], natur
   }
 }
 
+/**
+ * Its base forme and its Megas, from the Mega Stones it's listed holding: only its own, keyed by it (or, for one team
+ * preview shows as its base species, by that: Greninja-Bond's Greninjite). Another species' stone does nothing for it,
+ * so it's just an item: on 5 Dec 0.1% of Conkeldurr held a Charizardite Y and 1.4% of Meowstic-F a Gyaradosite, and
+ * taken for the Megas they make, their moves were written over Mega Charizard Y's and Mega Gyarados's (a Mega Charizard
+ * Y with Drain Punch and Mach Punch, and no Heat Wave). The same for a regional forme with its base species' stone
+ * (an Alolan Raichu's Raichunite).
+ */
 function formesOf(gen: Gen, name: string, items: Dist): {base: string; megas: [string, string, number][]} {
   const dex = gen.species.get(toID(ALIASES[name] ?? name));
   const megas: [string, string, number][] = [];
-  let base: string | undefined = dex?.name;
+  if (!dex) return {base: name, megas};
+  const shownAs = SHOWN_AS[name];
   for (const [item, p] of items) {
     const stone = gen.items.get(toID(item))?.megaStone as Record<string, string> | undefined;
-    if (!stone) continue;
-    const key = (base && (stone[base] ? base : dex?.baseSpecies && stone[dex.baseSpecies] ? dex.baseSpecies : undefined))
-      ?? Object.keys(stone)[0];
-    base ??= key;
-    const forme = stone[key];
+    const forme = stone?.[dex.name] ?? (shownAs ? stone?.[shownAs] : undefined);
     if (forme && gen.species.get(toID(forme))) megas.push([forme, item, p]);
   }
-  return {base: base ?? name, megas};
+  return {base: dex.name, megas};
 }
+
+/** A forme under half its species, with Showdown's stats of its own (see fuseEntry). */
+const isMinority = (w: number, sd: SpeciesStats | undefined): sd is SpeciesStats => w < 0.5 && !!sd;
 
 function lift<T>(
   structure: Structure, group: string[], forme: string, values: (s: SpeciesStats) => Map<T, number>,
@@ -129,15 +146,49 @@ function fuseEntry(
     .map(([n], k) => [n, RANK_SHARE[Math.min(k, RANK_SHARE.length - 1)]] as [string, number]);
 
   const formes: [string, number][] = [[base, baseW], ...megas.map(([f, , p]) => [f, p] as [string, number])];
+  // A move the in-game list leaves out is used by fewer than its tenth (all ten listed; else by next to none).
+  const pooled = new Map(moves);
+  const moveCutoff = moves.length >= 10 ? Math.min(...moves.map(([, p]) => p)) : 0;
+  const listedSpreads = new Set(officialSpreads.map(([sp]) => spKey(sp)));
+  // Showdown has every forme of it: how one forme's moves and spreads differ from the in-game lists' can be told (the
+  // lift). Not Garchomp's or Lucario's Z Megas (Regulation M-D, after its stats): their lists are mostly those Megas'.
+  const comparable = formes.every(([f]) => !gen.species.get(toID(f)) || structure.species[f]);
   const names: string[] = [];
   for (const [forme, w] of formes) {
     const dex = gen.species.get(toID(forme));
     if (!dex) continue;
     const isMega = forme !== base;
     const sd = structure.species[forme];
+    // Under half its species (Mega Charizard X, 1.3% of Charizard on 5 Dec; one without its stone), the in-game lists,
+    // of the species as a whole, show it only in part: its moves are Showdown's, as far as the in-game shares allow, and
+    // where the lists hardly show them, its spreads and alignments too.
+    const minority = isMinority(w, sd);
+    const shareOf = <T>(list: [T, number][], listed: (x: T) => boolean) =>
+      list.filter(([x]) => listed(x)).reduce((s, [, p]) => s + p, 0) / (list.reduce((s, [, p]) => s + p, 0) || 1);
 
     const moveLift = lift(structure, group, forme, s => new Map(s.moves.map(([m, p]) => [m, p])));
-    const fMoves: Dist = moves.map(([m, p]) => [m, Math.min(0.995, p * moveLift(m))]);
+    let fMoves: Dist = moves.map(([m, p]) => [m, Math.min(0.995, p * moveLift(m))]);
+    if (minority) {
+      // Its own moves, Showdown's, as far as the in-game shares allow: of a listed move, at most all of the species' uses
+      // of it and at least what the rest of the species couldn't account for; of an unlisted one, at most the cut-off's.
+      // (The lift can't tell a few of a species apart: it gave Mega Raichu X, 18% of Raichu, Volt Switch and Volt Tackle
+      // 100%, where 15% and 13.5% of Raichu use them.)
+      const allowed = (m: string, p: number) => {
+        const listed = pooled.get(m);
+        const hi = Math.min(0.995, (listed ?? moveCutoff) / w);
+        const lo = listed === undefined ? 0 : Math.max(0, (listed - (1 - w)) / w);
+        return Math.max(lo, Math.min(hi, p));
+      };
+      const own = new Map(sd.moves.map(([m, p]) => [known(gen.moves, m), p] as [string | undefined, number]).filter((x): x is [string, number] => !!x[0]));
+      // The in-game ones it doesn't have: by the lift where its own are mostly listed too (Mega Raichu X's among Raichu's).
+      // Not where they mostly aren't (Mega Charizard X's Dragon Claw, Flare Blitz and Dragon Dance aren't among
+      // Charizard's: its Scorching Sands would be the Mega Y's), or there's no telling: only as far as they must be.
+      const listedToo = comparable && shareOf([...own], m => pooled.has(m)) >= 0.5;
+      const lifted = new Map(fMoves);
+      fMoves = [...[...own].map(([m, p]) => [m, allowed(m, p)] as [string, number]),
+        ...moves.filter(([m]) => !own.has(m)).map(([m]) => [m, allowed(m, listedToo ? lifted.get(m)! : 0)] as [string, number])]
+        .filter(([, p]) => p >= 0.005);
+    }
 
     const fItems: Dist = isMega
       ? [[megas.find(([f]) => f === forme)![1], 1]]
@@ -153,23 +204,29 @@ function fuseEntry(
       for (const [, sp, p] of s.spreads) m.set(spKey(sp), (m.get(spKey(sp)) ?? 0) + p);
       return m;
     });
+    // Its alignments: the in-game ones, of the species as a whole; under half of it, Showdown's own (Mega Raichu X's are
+    // mostly Jolly, the species' 80% Timid).
+    const fNatures = minority && sd.natures.length ? sd.natures : natures;
     const spreads: [string, number[], number][] = [];
     let covered = 0;
     const rows: {sp: number[]; p: number; pairs: [string, number][]}[] = [];
     for (const [sp, p0] of officialSpreads) {
       const p = p0 * spreadLift(spKey(sp));
       covered += p;
-      // Its alignment: the in-game alignment shares, as far as they make sense for this spread…
-      rows.push({sp, p, pairs: norm((natures.length ? natures : [['Hardy', 1]] as Dist).map(([n, q]) => [n, (q + 0.001) * alignmentFit(gen, n, sp)] as [string, number]))});
+      // Its alignment: the alignment shares, as far as they make sense for this spread…
+      rows.push({sp, p, pairs: norm((fNatures.length ? fNatures : [['Hardy', 1]] as Dist).map(([n, q]) => [n, (q + 0.001) * alignmentFit(gen, n, sp)] as [string, number]))});
     }
-    // …and so that over all of them each alignment has its in-game share.
-    balanceAlignments(rows, natures);
+    // …and so that over all of them each alignment has its share.
+    balanceAlignments(rows, fNatures);
     for (const {sp, p, pairs} of rows) for (const [n, q] of norm(pairs.filter(([, q]) => q >= 0.02))) spreads.push([n, sp, p * q]);
     // Rescale so the head keeps the official share of the whole distribution.
     const headShare = officialSpreads.reduce((s, [, p]) => s + p, 0);
     const scale = covered > 0 ? headShare / covered : 1;
     for (const s of spreads) s[2] *= scale;
-    const useOfficialSpreads = officialSpreads.length > 0 || !sd;
+    // Under half its species, its spreads mostly not among the in-game ten (none of Mega Charizard X's physical ones are
+    // among Charizard's, all special), or no telling how they differ: Showdown's.
+    const ownSpreads = minority && (!comparable || shareOf(sd.spreads.map(([, sp, p]) => [spKey(sp), p] as [string, number]), k => listedSpreads.has(k)) < 0.5);
+    const useOfficialSpreads = !ownSpreads && (officialSpreads.length > 0 || !sd);
     out[forme] = {
       usage: 1 / e.position,
       weight: w * 1000,
@@ -181,7 +238,7 @@ function fuseEntry(
       // Past the top 10: sampled from the in-game spreads' own per-stat shares.
       spreadsCovered: useOfficialSpreads ? Math.min(0.98, headShare) : sd!.spreadsCovered,
       statMarginals: useOfficialSpreads ? officialStatMarginals(spreads) : sd!.statMarginals,
-      natures: natures.length ? natures.map(([n, p]) => [n, p] as [string, number]) : sd?.natures ?? [],
+      natures: fNatures.length && !ownSpreads ? fNatures.map(([n, p]) => [n, p] as [string, number]) : sd?.natures ?? [],
       // Teammates come from the in-game list (partners), not Showdown's per-forme ones.
       teammates: [],
       partners,
@@ -198,11 +255,33 @@ export function fuse(info: FormatInfo, structure: Structure, official: OfficialS
   const previewUsage: Record<string, number> = {};
 
   if (official) {
-    for (const [name, entry] of Object.entries(official.pokemon)) {
+    const entries = Object.entries(official.pokemon);
+    for (const [name, entry] of entries) {
+      if (SHOWN_AS[name]) continue;
       const formes = fuseEntry(gen, structure, name, entry, species);
       if (!formes.length) continue;
       preview[name] = formes.sort((a, b) => species[b].weight - species[a].weight);
       previewUsage[name] = 1 / entry.position;
+    }
+    for (const [name, entry] of entries) {
+      const as = SHOWN_AS[name];
+      if (!as) continue;
+      const own: Record<string, SpeciesStats> = {};
+      const formes = fuseEntry(gen, structure, name, entry, own);
+      if (!formes.length) continue;
+      const u = 1 / entry.position;
+      const v = previewUsage[as] ?? 0;
+      const share = u / (u + v);
+      const had = preview[as] ?? [];
+      for (const f of had) species[f] = {...species[f], weight: species[f].weight * (1 - share)};
+      for (const f of formes) {
+        const w = own[f].weight * share;
+        const both = had.includes(f) ? species[f] : undefined;
+        // One both listings have (their Mega): the stats of the one it's more often from, the weight of both.
+        species[f] = !both || w > both.weight ? {...own[f], weight: w + (both?.weight ?? 0)} : {...both, weight: both.weight + w};
+      }
+      preview[as] = [...new Set([...had, ...formes])].sort((a, b) => species[b].weight - species[a].weight);
+      previewUsage[as] = u + v;
     }
   }
   // Anything only Showdown has (or everything, when offline on first run).

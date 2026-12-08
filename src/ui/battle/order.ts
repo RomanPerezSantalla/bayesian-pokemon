@@ -2,6 +2,7 @@
  * Predicted move order on the field (same-priority moves): the order strip shows it, and after
  * each logged move the sheet opens on whoever is predicted to go next.
  */
+import {inCommand} from '../../engine/state';
 import type {InferResult} from '../../engine/worker';
 import {sameMon, type Battle, type MonRef} from '../../engine/types';
 import {stillToMove} from './actions';
@@ -31,13 +32,14 @@ export function predictedOrder(battle: Battle, result: InferResult | null): Runn
   const anyMatchup = result ? Object.values(result.matchups)[0] : undefined;
   if (!result || !anyMatchup) return [];
   const runners: Runner[] = [];
+  // (Not a Tatsugiri inside its Dondozo: it doesn't move.)
   for (const slot of battle.live.active.me) {
-    if (slot === null || (battle.live.mons[`me${slot}`]?.hp ?? 1) <= 0) continue;
+    if (slot === null || (battle.live.mons[`me${slot}`]?.hp ?? 1) <= 0 || inCommand(battle.live, {side: 'me', slot})) continue;
     const s = anyMatchup.speed.find(x => x.mySlot === slot);
     if (s) runners.push({ref: {side: 'me', slot}, dist: [[s.mySpeed, 1]], lo: s.mySpeed, hi: s.mySpeed, mid: s.mySpeed});
   }
   for (const slot of battle.live.active.opp) {
-    if (slot === null || (battle.live.mons[`opp${slot}`]?.hp ?? 1) <= 0) continue;
+    if (slot === null || (battle.live.mons[`opp${slot}`]?.hp ?? 1) <= 0 || inCommand(battle.live, {side: 'opp', slot})) continue;
     const prof = result.matchups[slot]?.profile;
     if (prof) runners.push({ref: {side: 'opp', slot}, dist: prof.dist, lo: prof.lo, hi: prof.hi, mid: prof.mode});
   }

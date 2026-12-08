@@ -46,15 +46,46 @@ export function place(area: Rect, r: Rect): Rect {
   return {x: Math.round(area.x + r.x * area.w), y: Math.round(area.y + r.y * area.h), w: Math.round(r.w * area.w), h: Math.round(r.h * area.h)};
 }
 
+/** A region moved down `dy` 1080ths of the game's picture (up, less than 0). */
+export const lower = (r: Rect, dy: number): Rect => (dy ? {...r, y: r.y + dy / 1080} : r);
+
 /**
- * Where the game's 16:9 picture is in a frame (any scale): a window's thin frame (Edge capturing scrcpy's window keeps 3
- * px of it, dark, down the sides, title bar too, and along the bottom), then an emulator's or window's title bar and
- * side toolbar, flat-coloured rows and columns at the frame's edges, cut off; what's left fitted to 16:9.
+ * How far down (1080ths) the HP boxes can be from where REGIONS has them. The game's update of 2 Dec 2026 put theirs 24
+ * lower: their numbers' foot and "%" were cut off ("19e", "750"), and 19% of them were read that day, 93% the day before.
+ */
+export const HP_SHIFTS = [-16, -12, -8, -4, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40];
+/** Where to look for a box coming up (its name strip is taken for one some 12 either side of where it is). */
+export const HP_LOOK = [0, 24, -8, 12, 36];
+
+/**
+ * Of HP_SHIFTS, the one that puts an HP box's number most nearly in the middle of its region and clear of its edges
+ * (`numberAt`: the number's region at a shift; `s`: the picture's height over 1080); null if none shows it whole.
+ */
+export function hpShift(numberAt: (dy: number) => Pixels, s: number): number | null {
+  let best: {dy: number; off: number} | null = null;
+  for (const dy of HP_SHIFTS) {
+    const px = numberAt(dy);
+    const line = textLines(textMask(px, Math.max(3, Math.round(3 * s))), Math.round(14 * s)).find(b => b.h >= 18 * s);
+    // Boxed with a margin: touching an edge, the text runs past it.
+    if (!line || line.y < 1 || line.y + line.h > px.height - 1) continue;
+    const off = Math.abs(line.y + line.h / 2 - px.height / 2);
+    if (!best || off < best.off) best = {dy, off};
+  }
+  return best ? best.dy : null;
+}
+
+/**
+ * Where the game's 16:9 picture is in a frame (any scale): a window's thin frame (Edge capturing scrcpy's window keeps
+ * 1 to 3 px of it, dark, down the sides, title bar too, and along the bottom), then an emulator's or window's title bar
+ * and side toolbar, flat-coloured rows and columns at the frame's edges, cut off; what's left fitted to 16:9, by black
+ * bars down its sides if there are any, else by the picture filling its width (a light screen's top under a light
+ * title bar is no title bar).
  */
 export function gameArea(px: Pixels): Rect {
   const {width: W, height: H, data: d} = px;
   const near = (i: number, r: number, g: number, b: number) => Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 40;
   const at = (x: number, y: number) => (y * W + x) * 4;
+  const dark = (i: number) => d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114 < 40;
   // A window's frame at an edge: one to four lines all (nine in ten of their pixels) in the outermost line's colour, as
   // at its middle. More is chrome or the picture, left to the rest.
   const thin = (line: (k: number) => (j: number) => number, n: number) => {
@@ -76,14 +107,23 @@ export function gameArea(px: Pixels): Rect {
   const c = at(W - 1 - fr0 - 8, 2);
   const [r, g, b] = [d[c], d[c + 1], d[c + 2]];
   // With a title bar, a frame down the sides shows across it too, even where the picture beside it is as dark as the
-  // frame (a black scene): up to 4 columns at each end of its third row not in its colour. The bottom's then as wide.
-  let n2 = 0;
-  for (let x = 0; x < W; x++) if (near(at(x, 2), r, g, b)) n2++;
-  const titled = n2 / W > 0.6;
+  // frame (a black scene): up to 4 columns at each end of its rows not in its colour, the fewest of any of its rows
+  // (Windows 11 rounds a window's corners: its first rows are cut at the ends, 4 px, 3, 2, then its 1 px frame). The
+  // bottom's then as wide.
+  const titleRow = (y: number) => {
+    let n = 0;
+    for (let x = 0; x < W; x++) if (near(at(x, y), r, g, b)) n++;
+    return n / W > 0.6;
+  };
+  const titled = titleRow(2);
   const band = (x: (k: number) => number) => {
-    let k = 0;
-    while (k < 4 && !near(at(x(k), 2), r, g, b)) k++;
-    return k;
+    let fewest = 4;
+    for (let y = 2; y < H / 8 && titleRow(y); y += 2) {
+      let k = 0;
+      while (k < fewest && !near(at(x(k), y), r, g, b)) k++;
+      fewest = k;
+    }
+    return fewest;
   };
   const fl = Math.max(fl0, titled ? band(k => k) : 0);
   const fr = Math.max(fr0, titled ? band(k => W - 1 - k) : 0);
@@ -99,9 +139,29 @@ export function gameArea(px: Pixels): Rect {
     return n / (H - fb - y0) > 0.8;
   };
   const top = chrome(k => flatRow(k), H / 8);
-  const right = fr + chrome(k => flatCol(W - 1 - fr - k, top), W / 8);
-  const left = fl + chrome(k => flatCol(fl + k, top), W / 8);
-  return fit({x: left, y: top, w: W - left - right, h: H - top - fb});
+  // A toolbar down a side is some width (BlueStacks', 34 px at 1080): a column or two in its colour is the picture's
+  // own edge (the team details' cream, by a light title bar).
+  const least = Math.max(3, Math.round(W / 200));
+  const side = (k: number) => (k >= least ? k : 0);
+  const right = fr + side(chrome(k => flatCol(W - 1 - fr - k, top), W / 8));
+  const left = fl + side(chrome(k => flatCol(fl + k, top), W / 8));
+  const rest: Rect = {x: left, y: top, w: W - left - right, h: H - top - fb};
+  // Wider than 16:9: black bars down its sides (a window wider than the picture), or the flat rows at the top went on
+  // into the picture, a light screen's under a light title bar (the team details' cream, 4 Dec: the picture taken for
+  // 8% smaller, its cards looked for in the wrong place). No bars: the picture fills the width, its top where its
+  // height puts it, under the title bar.
+  if ((rest.w * 9) / 16 > rest.h + 2) {
+    const bar = (x: number) => {
+      let n = 0;
+      let m = 0;
+      for (let y = rest.y; y < rest.y + rest.h; y += 2, m++) if (dark(at(x, y))) n++;
+      return n >= 0.9 * m;
+    };
+    const h = (rest.w * 9) / 16;
+    const y = rest.y + rest.h - h;
+    if (!(bar(rest.x) && bar(rest.x + rest.w - 1)) && y > (titled ? 2 : -0.5)) return {x: rest.x, y, w: rest.w, h};
+  }
+  return fit(rest);
 }
 
 /**
@@ -173,21 +233,22 @@ export function textAmount(m: Mask): number {
 }
 
 /**
- * The lines of text in a region, top to bottom: runs of rows with a few text pixels in them, at least `minHeight`
- * tall (stray specks aren't a line), each boxed to its text with a little margin.
+ * The lines of text in a region, top to bottom: runs of rows with a few text pixels in them (`minRow`; a lone digit's
+ * thin strokes, a 1's or the middle of a 2, can have one), at least `minHeight` tall (stray specks aren't a line), each
+ * boxed to its text with a little margin.
  */
-export function textLines(m: Mask, minHeight = 8): Rect[] {
+export function textLines(m: Mask, minHeight = 8, minRow = 3): Rect[] {
   const {width: W, height: H, bits} = m;
   const rows = new Uint16Array(H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rows[y] += bits[y * W + x];
   const out: Rect[] = [];
   for (let y = 0; y < H;) {
-    if (rows[y] < 3) {
+    if (rows[y] < minRow) {
       y++;
       continue;
     }
     const y0 = y;
-    while (y < H && rows[y] >= 3) y++;
+    while (y < H && rows[y] >= minRow) y++;
     if (y - y0 < minHeight) continue;
     let x0 = W;
     let x1 = -1;
@@ -201,6 +262,42 @@ export function textLines(m: Mask, minHeight = 8): Rect[] {
     out.push({x: bx, y: by, w: Math.min(W, x1 + pad + 1) - bx, h: Math.min(H, y + pad) - by});
   }
   return out;
+}
+
+/**
+ * A line that starts left of a margin (`left`) only by specks of the scene, from the margin on: the specks parted from it
+ * by a gap, under a tenth of its text, and the text from the margin on dense as letters are (five of its first six 20 px
+ * columns). Null if it isn't so: text running in from further left, or scenery. 7 Dec: a move's line was on screen for
+ * two seconds and went unread, a white Pokémon's lit edge at the message region's left boxed into its line, so the line
+ * looked to start at the region's edge, not the message's margin. `s`: the picture's scale (1 at 1080).
+ */
+export function fromMargin(m: Mask, line: Rect, left: number, s: number): Rect | null {
+  const column = (x: number) => {
+    let k = 0;
+    for (let y = line.y; y < line.y + line.h; y++) k += m.bits[y * m.width + x];
+    return k;
+  };
+  const end = line.x + line.w;
+  let first = -1;
+  for (let x = Math.max(line.x, Math.round(left - 8 * s)); x < end && first < 0; x++) if (column(x)) first = x;
+  if (first < 0 || Math.abs(first - left) > 20 * s) return null;
+  for (let x = Math.max(line.x, first - Math.round(30 * s)); x < first; x++) if (column(x)) return null;
+  let before = 0;
+  let after = 0;
+  for (let x = line.x; x < end; x++) {
+    if (x < first) before += column(x);
+    else after += column(x);
+  }
+  if (before * 10 > after) return null;
+  let dense = 0;
+  for (let c = 0; c < 6; c++) {
+    let k = 0;
+    for (let x = first + Math.round(c * 20 * s); x < Math.min(end, first + Math.round((c + 1) * 20 * s)); x++) k += column(x);
+    if (k >= 20 * s * s) dense++;
+  }
+  if (dense < 5) return null;
+  const x = Math.max(line.x, first - 6);
+  return {...line, x, w: end - x};
 }
 
 /** Where the text is in a region (or a box in it), coarsely (text pixels counted on a grid): to tell whether it changed. */

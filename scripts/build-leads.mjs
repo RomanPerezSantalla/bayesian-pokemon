@@ -14,12 +14,12 @@ import {Dex} from '@pkmn/dex';
 import {backOdds, backOddsByRates, eachOdds, leadId, leadName, leadOdds, leadOddsByRates} from '../src/engine/leads.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const CACHE = path.join(ROOT, '.cache', 'replays');
+export const CACHE = path.join(ROOT, '.cache', 'replays');
 const OUT = path.join(ROOT, 'public', 'data', 'leads-doubles.json');
 const SEARCH = 'https://replay.pokemonshowdown.com/search.json';
 const LOG = id => `https://replay.pokemonshowdown.com/${id}.log`;
-/** The current regulation, its best-of-one and best-of-three ladders. */
-const FORMATS = ['gen9championsvgc2026regmc', 'gen9championsvgc2026regmcbo3'];
+/** The current regulation (M-D since 2 Dec 2026), its best-of-one and best-of-three ladders. */
+export const FORMATS = ['gen9championsvgc2026regmd', 'gen9championsvgc2026regmdbo3'];
 /** Between requests: Showdown's replay server is shared. */
 const PAUSE_MS = 300;
 /** Players whose sides are held out to measure the model on, before it's counted from all of them. */
@@ -32,14 +32,14 @@ const fullSpecies = name => {
 };
 const folded = new Map();
 /** The name a species is counted under (see leadName). */
-const fold = name => folded.get(name) ?? folded.set(name, leadName(fullSpecies, name)).get(name);
+export const fold = name => folded.get(name) ?? folded.set(name, leadName(fullSpecies, name)).get(name);
 
 // --- a battle's two sides: their six, the two that led, the ones brought --------------------------------------
 
 const speciesOf = details => details.split(',')[0].trim();
 
 /** The one of the six a switch names: itself, else the one it's a forme of (a Mega coming back in as one). */
-function ofSix(six, species) {
+export function ofSix(six, species) {
   if (six.includes(species)) return species;
   const base = champions.species.get(leadId(species))?.baseSpecies;
   if (base && six.includes(base)) return base;

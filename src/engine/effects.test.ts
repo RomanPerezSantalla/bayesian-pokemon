@@ -10,6 +10,7 @@ import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
 import {createBattle, emptyField, uid} from './battle';
+import {assuming} from './ctx';
 import {NO_ABILITY, asLogged, currentAbility, finalSpeed, heldItem, makeField, makeMove, makePokemon, roostTypes, runCalc} from './calc';
 import {applyAction, applyEndTurn, applySwitch, maxHPOf, typesOf, type StateCtx} from './state';
 import type {ActionEvent, Battle, HitResult, MonRef} from './types';
@@ -114,6 +115,26 @@ describe('entry hazards', () => {
     expect(swapped.field.me).toMatchObject({stealthRock: true, reflect: true});
     expect(swapped.field.opp).toMatchObject({stealthRock: true, spikes: 1});
     expect(swapped.field.turns).toEqual({'me.reflect': 3});
+  });
+
+  it('Brick Break, Psychic Fangs, Raging Bull: the side it hits loses its screens, "…wore off!" read or not (6 Dec)', () => {
+    const {b, ctx} = rig();
+    b.live.field.opp = {...b.live.field.opp, reflect: true, lightScreen: true, auroraVeil: true};
+    b.live.field.me = {...b.live.field.me, reflect: true};
+    b.live.field.turns = {'opp.reflect': 3, 'opp.lightScreen': 3, 'opp.auroraVeil': 2, 'me.reflect': 4};
+    for (const move of ['Brick Break', 'Psychic Fangs', 'Raging Bull']) {
+      const after = applyAction(ctx, b.live, act(b, me(1), move, [hit(opp(0), 100, 60)]));
+      expect(after.field.opp).toMatchObject({reflect: false, lightScreen: false, auroraVeil: false});
+      expect(after.field.turns).toEqual({'me.reflect': 4});
+      // Its own side's stay.
+      expect(after.field.me.reflect).toBe(true);
+    }
+    // Not when it does nothing (a Ghost type, a Protect): the screens stay.
+    const missed = applyAction(ctx, b.live, act(b, me(1), 'Brick Break', [{...hit(opp(0), 100, 100), noEffect: true}]));
+    expect(missed.field.opp).toMatchObject({reflect: true, lightScreen: true, auroraVeil: true});
+    // Any other hit leaves them.
+    const other = applyAction(ctx, b.live, act(b, me(1), 'Close Combat', [hit(opp(0), 100, 40)]));
+    expect(other.field.opp).toMatchObject({reflect: true, lightScreen: true});
   });
 });
 
@@ -365,5 +386,43 @@ describe('an item or ability given in place of its own (9 Nov)', () => {
     const away = applySwitch(ctx, live, 'opp', 0, 1);
     expect(away.mons.opp0.abilityNow).toBeUndefined();
     expect(away.mons.opp0.abilityChanged).toBeUndefined();
+  });
+});
+
+describe('Slow Start and Unburden, a stay on the field at a time (review of the 3–5 Dec games)', () => {
+  const field = makeField('doubles', emptyField(), 'opp');
+  const gigas = (cond: Battle['live']['mons'][string]) => makePokemon(gen, {species: 'Regigigas', level: 50, evs: [0, 32, 0, 0, 0, 32], ability: 'Slow Start'}, cond);
+
+  it('Slow Start: half Attack and Speed for its first 5 turns; a turn it came in during is not one of them', () => {
+    const r = rig(['Regigigas', 'Clefable', 'Glimmora', 'Kingambit']);
+    const b = r.b;
+    // Its one ability, as the beliefs have it.
+    const ctx = assuming(r.ctx, 0, 'Slow Start', '');
+    // In for Kingambit, fainted: between turns, so the next turn is its first.
+    const start = {...b.live, active: {...b.live.active, opp: [1, 3]}, mons: {...b.live.mons, opp3: {...b.live.mons.opp3, hp: 0}}};
+    let live = applySwitch(ctx, start, 'opp', 1, 0);
+    expect(live.mons.opp0).toMatchObject({abilityOn: true, slowStart: 5});
+    const slow = finalSpeed(gen, gigas(live.mons.opp0), field);
+    for (let k = 0; k < 4; k++) live = applyEndTurn(ctx, live);
+    expect(live.mons.opp0).toMatchObject({abilityOn: true, slowStart: 1});
+    live = applyEndTurn(ctx, live);
+    expect(live.mons.opp0.abilityOn).toBe(false);
+    expect(live.mons.opp0.slowStart).toBeUndefined();
+    expect(finalSpeed(gen, gigas(live.mons.opp0), field) / slow).toBeCloseTo(2, 1);
+    // Out, and back in during a turn (in for Glimmora, standing): it starts over, that turn not counted.
+    const away = applySwitch(ctx, applySwitch(ctx, live, 'opp', 1, 2), 'opp', 1, 0);
+    expect(away.mons.opp0).toMatchObject({abilityOn: true, slowStart: 6});
+  });
+
+  it('Unburden: its Speed doubled while it stays in with its item gone, not when it comes back in', () => {
+    const {b, ctx} = rig(['Sneasler', 'Clefable', 'Glimmora', 'Kingambit']);
+    const sneasler = (cond: Battle['live']['mons'][string]) =>
+      finalSpeed(gen, makePokemon(gen, {species: 'Sneasler', level: 50, evs: [0, 32, 0, 0, 0, 32], ability: 'Unburden', item: 'White Herb'}, cond), field);
+    const herbGone = {...b.live.mons.opp0, itemGone: true};
+    expect(sneasler(herbGone) / sneasler(b.live.mons.opp0)).toBeCloseTo(2, 1);
+    const live = {...b.live, mons: {...b.live.mons, opp0: herbGone}};
+    const back = applySwitch(ctx, applySwitch(ctx, live, 'opp', 0, 1), 'opp', 0, 0);
+    expect(back.mons.opp0).toMatchObject({itemGone: true, unburdenSpent: true});
+    expect(sneasler(back.mons.opp0)).toBe(sneasler(b.live.mons.opp0));
   });
 });

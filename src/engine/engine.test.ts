@@ -644,6 +644,7 @@ describe('predictions', () => {
   it('not once it has moved without Mega Evolving (it may yet: you can count it again)', () => {
     const b = battleVs(['Charizard', 'Garchomp']);
     b.events.push(action(b, 1, opp(0), 'Heat Wave'));
+    b.turn = 2;
     const c = computeBeliefs(fmt, b).mons[0]!;
     let pf = predictionSnapshot(gen, b, b.live, c);
     expect(pf.mega).toMatchObject({counted: false, passed: 1});
@@ -656,6 +657,42 @@ describe('predictions', () => {
     const fresh = battleVs(['Charizard', 'Garchomp']);
     fresh.megaPlan = {opp: {0: false}};
     expect(predictionSnapshot(gen, fresh, fresh.live, c).mega).toMatchObject({counted: false, chosen: true});
+  });
+
+  it('one that could be more than one Mega counted as one: its likeliest, or the one you named, its own moves', () => {
+    const b = battleVs(['Charizard', 'Garchomp']);
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const c = beliefs[0]!;
+    const moveP = (pf: ReturnType<typeof predictionSnapshot>, name: string) => (pf.belief ?? c).moves.find(m => m.name === name)?.p ?? 0;
+    // As it would be: its likeliest (Mega Y), the other (X) left out with its Dragon Claw.
+    let pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({forme: 'Charizard-Mega-Y', counted: true});
+    expect(pf.mega?.named).toBeUndefined();
+    expect(pf.mega?.formes?.map(f => f.name)).toEqual(['Charizard-Mega-Y', 'Charizard-Mega-X']);
+    expect(p(pf.belief!.formes, 'Charizard-Mega-X')).toBe(0);
+    expect(moveP(pf, 'Dragon Claw')).toBeLessThan(0.05);
+    // Named: Mega X, for certain, with its own moves (no Weather Ball), and no Sun.
+    b.megaPlan = {opp: {0: 'Charizard-Mega-X'}};
+    pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({forme: 'Charizard-Mega-X', counted: true, named: true});
+    expect(p(pf.belief!.formes, 'Charizard-Mega-X')).toBeCloseTo(1, 6);
+    expect(moveP(pf, 'Dragon Claw')).toBeGreaterThan(0.5);
+    expect(moveP(pf, 'Weather Ball')).toBeLessThan(0.1);
+    expect(pf.snap.field.weather).toBeUndefined();
+    // Counted as it is: as believed.
+    b.megaPlan = {opp: {0: false}};
+    pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({counted: false, chosen: true});
+    expect(pf.belief).toBeUndefined();
+    // One with a single Mega (Garchomp here): one switch, as believed.
+    expect(predictionSnapshot(gen, b, b.live, beliefs[1]!).mega?.formes).toBeUndefined();
+    // A name it can no longer be (its stone shown to be the other) counts for nothing.
+    b.megaPlan = {opp: {0: 'Charizard-Mega-X'}};
+    b.events.push({kind: 'reveal', id: uid(), turn: 1, mon: opp(0), what: 'item', value: 'Charizardite Y', negate: false});
+    const y = computeBeliefs(fmt, b).mons[0]!;
+    pf = predictionSnapshot(gen, b, b.live, y);
+    expect(pf.mega).toMatchObject({forme: 'Charizard-Mega-Y', counted: true});
+    expect(pf.mega?.named).toBeUndefined();
   });
 
   it('count my Mega too, weather and all, until I have used it', () => {
@@ -691,13 +728,54 @@ Ability: Limber
     b.live.active = {me: [0, 1], opp: [0, 1]};
     const g = computeBeliefs(fmt, b).mons[0]!;
     expect(predictionSnapshot(gen, b, b.live, g)).toMatchObject({myMegas: [0], myCan: [0, 1]});
-    // Charizard moved without it: Lopunny, then.
+    // Charizard moved without it: Lopunny, then (next turn).
     b.events.push(action(b, 1, me(0), 'Heat Wave'));
+    b.turn = 2;
     expect(predictionSnapshot(gen, b, b.live, g).myMegas).toEqual([1]);
     b.megaPlan = {me: 0};
     expect(predictionSnapshot(gen, b, b.live, g).myMegas).toEqual([0]);
     b.megaPlan = {me: null};
     expect(predictionSnapshot(gen, b, b.live, g).myMegas).toEqual([]);
+  });
+
+  it("none on the field once this turn's moves have begun, whatever was said: Mega Evolution comes first (5 Dec review)", () => {
+    const team = parseTeam(`Charizard @ Charizardite Y
+Ability: Solar Power
+- Heat Wave
+
+Lopunny @ Lopunnite
+Ability: Limber
+- Fake Out`);
+    const b = createBattle(fmt, [...team, ...MY_TEAM.slice(0, 4)], ['Charizard', 'Incineroar', 'Garchomp'], 'test');
+    b.live.active = {me: [0, 1], opp: [0, 1]};
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const c = beliefs[0]!;
+    let pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({counted: true});
+    expect(pf).toMatchObject({myMegas: [0], myCan: [0, 1]});
+    // Their Incineroar's Fake Out, the turn's first move: nobody Mega Evolved before it, so nobody on the field will
+    // this turn (it was counting a Staraptor as Mega after a Make It Rain had hit it).
+    b.events.push(action(b, 1, opp(1), 'Fake Out'));
+    pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({counted: false, settled: true});
+    expect(pf.mega?.passed).toBeUndefined();
+    expect(pf.snap.mons.opp0.mega).toBe(false);
+    expect(pf.snap.field.weather).toBeUndefined();
+    expect(pf).toMatchObject({myMegas: [], myCan: []});
+    expect(pf.snap.mons.me0.mega).toBe(false);
+    b.megaPlan = {opp: {0: 'Charizard-Mega-Y'}, me: 0};
+    pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({counted: false, settled: true});
+    expect(pf.myMegas).toEqual([]);
+    // Their Garchomp on the bench still is, for once it's in.
+    expect(predictionSnapshot(gen, b, b.live, beliefs[2]!).mega).toMatchObject({counted: true});
+    expect(predictionSnapshot(gen, b, b.live, beliefs[2]!).mega?.settled).toBeUndefined();
+    // Next turn, as said again (neither has moved without it).
+    b.turn = 2;
+    pf = predictionSnapshot(gen, b, b.live, c);
+    expect(pf.mega).toMatchObject({counted: true, named: true});
+    expect(pf.mega?.settled).toBeUndefined();
+    expect(pf.myMegas).toEqual([0]);
   });
 });
 

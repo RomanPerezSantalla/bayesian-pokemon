@@ -72,6 +72,9 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: v
 .screen-panel { position: fixed; right: 12px; bottom: 12px; z-index: 50; width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
 .screen-panel.folded { width: auto; }
 .screen-panel video { display: block; width: 100%; border-radius: 6px; background: #000; }
+.screen-panel.folded .game-team { max-width: 300px; }
+.game-team { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+.game-note { padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); }
 @media (max-width: 760px) {
   .coffee-label { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .coffee-link { padding: 9px 11px; }
@@ -275,10 +278,122 @@ table.t th { color: var(--muted); font-weight: 500; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 
 .bt-side { position: sticky; top: 8px; }
-/* The matrix view: the board takes the width (the side panel is put away). */
-.bt.matrix { grid-template-columns: minmax(0, 1fr); }
-.main:has(.bt.matrix) { max-width: none; }
-.bt.matrix .order { font-size: clamp(13px, 0.85vw, 16px); }
+/* The basic view (the default): the board takes the width (the side panel is put away); the screen reader's lines go
+   under it, the order and the field over it. */
+.bt.basic { grid-template-columns: minmax(0, 1fr); }
+.main:has(.bt.basic) { max-width: none; }
+.bt.basic .screen-feed { order: 1; }
+/* The field's pills wrap among themselves, so the view's button keeps to the top right. */
+.bt-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 1 1 240px; min-width: 0; }
+.bt-head .view-toggle { margin-left: auto; }
+
+/* The order and the field at a glance (Glance.tsx): read from across the desk, sizes growing with the window (--gs). */
+.glance { --gs: clamp(13px, 0.95vw, 18px); display: flex; flex-direction: column; gap: calc(var(--gs) * 0.55); padding: calc(var(--gs) * 0.5) calc(var(--gs) * 0.7); border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); font-size: var(--gs); }
+.glance-label { font-size: 0.72em; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); white-space: nowrap; }
+.glance-label.opp { color: var(--opp); }
+.glance-label.me { color: var(--me); }
+.glance-order { display: flex; align-items: center; flex-wrap: wrap; gap: calc(var(--gs) * 0.35); }
+.glance-order > .glance-label { min-width: 4.6em; }
+/* What to watch for in their six (WatchFor.tsx): a row each for their priority attacks, Trick Room and Wide Guard. */
+.watch { --gs: clamp(13px, 0.95vw, 17px); border: 1px solid var(--warn); border-radius: var(--radius); background: var(--panel); font-size: var(--gs); margin-bottom: 10px; }
+.watch-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; width: 100%; padding: calc(var(--gs) * 0.4) calc(var(--gs) * 0.7); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; touch-action: manipulation; }
+.watch-head > .glance-label { color: var(--warn); }
+.watch-fold { margin-left: auto; color: var(--muted); }
+.watch .sprite, .watch .sprite-fallback { width: 1.9em; height: 1.9em; margin: -0.3em 0; }
+/* Folded: each row's Pokémon. */
+.watch-sum { display: inline-flex; align-items: center; gap: 1px; }
+.watch-sum > b { margin-right: 4px; font-size: 0.85em; }
+.watch-sum .odd { border-bottom: 2px solid var(--warn); }
+.watch-sum .could, .watch-chip.could { opacity: .6; }
+/* Open: the rows' names down the left, what each has across. */
+.watch-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: calc(var(--gs) * 0.3) 14px; padding: 0 calc(var(--gs) * 0.7) calc(var(--gs) * 0.5); }
+.watch-kind { font-size: 0.85em; white-space: nowrap; }
+.watch-cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-width: 0; }
+.watch-chip { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.watch-chip small { color: var(--muted); font-size: 0.85em; }
+.watch-chip small.warn { color: var(--warn); font-weight: 700; }
+/* Trick Room's counter beside its setter: the two of yours that KO it first. */
+.watch-ko { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--border); color: var(--good); font-size: 0.9em; }
+/* The matchup matrix at team preview (Matchups.tsx): their six down, yours across, each square your chance one on one. */
+.mx { --mx: clamp(12px, 0.85vw, 15.5px); border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); font-size: var(--mx); margin-bottom: 10px; }
+.mx-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; width: 100%; padding: calc(var(--mx) * 0.45) calc(var(--mx) * 0.7); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; touch-action: manipulation; }
+.mx-head > .glance-label { color: var(--accent); }
+.mx-threats { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; color: var(--bad); }
+.mx-threat { display: inline-flex; align-items: center; gap: 2px; color: var(--text); }
+.mx-threat .sprite, .mx-threat .sprite-fallback { width: 1.9em; height: 1.9em; margin: -0.3em 0; }
+.mx-scroll { overflow-x: auto; padding: 0 calc(var(--mx) * 0.7) calc(var(--mx) * 0.5); }
+.mx-grid { display: grid; gap: 3px; align-items: stretch; min-width: min-content; }
+.mx-corner-head { align-self: end; padding-bottom: 4px; font-size: 0.78em; white-space: nowrap; }
+.mx-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 1px; min-width: 0; padding-bottom: 3px; line-height: 1.15; text-align: center; }
+.mx-col .sprite, .mx-col .sprite-fallback { width: 3.3em; height: 3.3em; margin-bottom: -0.3em; }
+.mx-col small, .mx-row small { font-size: 0.8em; color: var(--muted); white-space: nowrap; }
+.mx-tally { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 0.45em; }
+.mx-row small { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 4px; }
+/* Their six stay in view while yours scroll across (a narrow screen). */
+.mx-row, .mx-corner-head { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+.mx-col.dim, .mx-cell.dim { opacity: .42; }
+.mx-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mx-sum-head { justify-content: flex-end; max-width: 4.6em; font-size: 0.78em; white-space: normal; }
+.mx-row { display: flex; align-items: center; gap: 4px; min-width: 0; padding-right: 4px; }
+.mx-row .sprite, .mx-row .sprite-fallback { flex: none; width: 2.7em; height: 2.7em; margin: -0.2em 0; }
+.mx-row-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.mx .tag.mega { padding: 0 4px; background: var(--accent-soft); color: var(--accent); font-size: 0.78em; font-weight: 700; }
+.mx-cell { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 4.5em; padding: 2px 4px 3px; border: 0; border-radius: 6px; background: var(--panel-2); color: var(--text); font: inherit; line-height: 1.18; text-align: center; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.mx-cell.wait { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); cursor: default; }
+.mx-cell.sel { box-shadow: 0 0 0 2px var(--accent); }
+.mx-top { display: flex; justify-content: space-between; align-self: stretch; min-height: 1em; font-size: 0.72em; line-height: 1; }
+.mx-speed { font-weight: 700; }
+.mx-surprise { display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; border-radius: 50%; background: var(--warn); color: var(--on-color); font-weight: 800; }
+.mx-win { font-size: 1.18em; font-weight: 800; font-variant-numeric: tabular-nums; }
+.mx-hit { font-size: 0.8em; font-weight: 600; }
+.mx-hit.mine { color: color-mix(in srgb, var(--good) 72%, var(--text)); }
+.mx-hit.theirs { color: color-mix(in srgb, var(--bad) 72%, var(--text)); }
+.mx-sum { display: flex; align-items: center; justify-content: center; min-width: 3.2em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mx-legend { padding: 0 calc(var(--mx) * 0.7) calc(var(--mx) * 0.6); font-size: 0.82em; }
+.mx-detail { display: flex; flex-direction: column; gap: 6px; margin: 0 calc(var(--mx) * 0.7) calc(var(--mx) * 0.7); padding: 8px 10px; border-radius: 8px; background: var(--panel-2); line-height: 1.35; }
+.mx-detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.mx-detail-head .sprite, .mx-detail-head .sprite-fallback { width: 2.6em; height: 2.6em; margin: -0.3em 0; }
+.mx-detail-head .btn { margin-left: auto; }
+.mx-detail-win { font-weight: 800; }
+.mx-why { display: grid; grid-template-columns: 4.4em minmax(0, 1fr); gap: 6px; align-items: baseline; }
+.mx-moves { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21em), 30em)); gap: 6px 28px; }
+.mx-moves-side { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.mx-move { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 4.6em 3.6em; align-items: center; gap: 6px; }
+.mx-move .mono { font-size: 0.9em; text-align: right; }
+.mx-move > b { white-space: nowrap; }
+.mx-move small { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mx-move-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-move.best .mx-move-name { font-weight: 700; color: var(--good); }
+.mx-move.decides .mx-move-name { font-weight: 700; color: var(--bad); }
+.mx-cov { color: var(--warn); font-size: 0.85em; font-weight: 600; }
+.runner { display: inline-flex; align-items: center; gap: calc(var(--gs) * 0.4); padding: calc(var(--gs) * 0.2) calc(var(--gs) * 0.6) calc(var(--gs) * 0.2) calc(var(--gs) * 0.25); border: 2px solid var(--border); border-radius: 12px; background: var(--panel); color: inherit; font: inherit; text-align: left; cursor: pointer; touch-action: manipulation; }
+.runner.me { border-color: var(--me); }
+.runner.opp { border-color: var(--opp); }
+.runner:hover { background: var(--panel-2); }
+.runner .sprite, .runner .sprite-fallback { width: calc(var(--gs) * 3); height: calc(var(--gs) * 3); }
+.runner .who { display: flex; flex-direction: column; line-height: 1.15; }
+.runner .nm { font-weight: 700; white-space: nowrap; }
+.runner .spe { font-size: 0.88em; color: var(--muted); }
+.runner .rtags { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.runner .rtags .tag { font-size: 0.72em; }
+/* Moved this turn: faded. Next to move: ringed. */
+.runner.done { opacity: .42; }
+.runner.next { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent); }
+.gsep { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-size: 1.5em; font-weight: 800; color: var(--muted); }
+.gsep.unsure { color: var(--warn); }
+.gsep small { font-size: 0.45em; font-weight: 700; }
+.glance-field { display: flex; align-items: center; flex-wrap: wrap; gap: calc(var(--gs) * 0.35) calc(var(--gs) * 1.1); }
+.glance-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: calc(var(--gs) * 0.35); }
+.glance-field > .glance-label, .glance-group:first-child > .glance-label { min-width: 4.6em; }
+.gfx { display: inline-flex; align-items: baseline; gap: 0.45em; padding: 0.2em 0.75em; border-radius: 999px; border: 2px solid var(--tone, var(--border-strong)); background: color-mix(in srgb, var(--tone, var(--panel-2)) 16%, var(--panel)); font-weight: 600; white-space: nowrap; }
+.gfx b { font-size: 1.1em; font-variant-numeric: tabular-nums; }
+.gfx.opp { color: var(--opp); border-color: color-mix(in srgb, var(--opp) 60%, var(--border)); background: color-mix(in srgb, var(--opp) 8%, var(--panel)); }
+.gfx.me { color: var(--me); border-color: color-mix(in srgb, var(--me) 60%, var(--border)); background: color-mix(in srgb, var(--me) 8%, var(--panel)); }
+.gfx.none { font-weight: 400; color: var(--muted); border-style: dashed; border-width: 1px; background: transparent; }
+/* On a phone the order's label goes above it, so the four fit two to a line. */
+@media (max-width: 520px) {
+  .glance-order > .glance-label { flex-basis: 100%; }
+}
 @media (min-width: 1000px) {
   .mobile-only { display: none !important; }
   .tabs .desktop-on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
@@ -350,13 +465,15 @@ table.t th { color: var(--muted); font-weight: 500; }
 /* The board: every hit this turn at a glance (Board.tsx). Green squares are yours to land, red ones theirs. */
 .board { display: flex; flex-direction: column; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
 .board-half { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-/* The matrix view: both grids side by side (one above the other where they don't fit), compact, ranges first. */
+/* The basic view's board: both grids side by side (one above the other where they don't fit), compact, ranges first. */
 /* Its sizes grow with the window (--bs): at full size on a big screen it reads from across the desk. */
 .board.side { --bs: clamp(11px, 0.78vw, 15px); display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); justify-content: start; gap: calc(var(--bs) * 0.7) calc(var(--bs) * 2.4); align-items: start; font-size: var(--bs); }
 .board.side .board-title h3 { font-size: var(--bs); }
 .board.side .board-title .small { font-size: calc(var(--bs) * 0.9); }
 /* Across both, without widening either (its one long line would). */
-.board.side .board-legend { grid-column: 1 / -1; width: 0; min-width: 100%; }
+.board.side .board-legend, .board.side .board-alert { grid-column: 1 / -1; width: 0; min-width: 100%; }
+/* Theirs with no usage data: their moves show only as they use them. */
+.board-alert { color: var(--warn); font-weight: 600; }
 @media (max-width: 899px) {
   .board.side { grid-template-columns: minmax(0, 1fr); }
 }
@@ -370,7 +487,6 @@ table.t th { color: var(--muted); font-weight: 500; }
 .board.side .brow .gap { width: calc(var(--bs) * 2.6); }
 .board.side .brow small, .board.side .bvar { font-size: calc(var(--bs) * 0.9); }
 .board.side .board-legend { font-size: calc(var(--bs) * 0.9); }
-.board.side .brow .type-tab { display: none; }
 .board-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .board-title .btn { margin-left: auto; }
 .board-title .small { font-size: 11.5px; }
@@ -384,6 +500,17 @@ table.t th { color: var(--muted); font-weight: 500; }
 .bcol .mono { font-size: 10.5px; color: var(--text); }
 .bcol .entry { color: var(--warn); font-weight: 600; }
 .bcol .tag { font-size: 10px; padding: 0 5px; margin-top: 1px; }
+/* The Mega switch: ticked and coloured while the squares count the Mega, an empty box when they count it as it is. */
+.bcol .mega-tag, .brow .mega-tag { border: 1px solid var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; }
+.bcol .mega-tag.on, .brow .mega-tag.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.bcol .mega-tag:disabled, .brow .mega-tag:disabled { cursor: default; }
+/* In a column, within it: one too long for it wraps rather than run into the next. */
+.bcol .mega-tag { max-width: 100%; white-space: normal; }
+.brow .mega-tag { flex-shrink: 0; font-size: 10px; padding: 0 5px; line-height: 16px; }
+.board.side .brow .mega-tag { font-size: calc(var(--bs) * 0.85); }
+/* Helping Hand counted: the partner it helps, marked on its first row. */
+.brow .hh-mark { flex-shrink: 0; font-size: 10px; padding: 0 5px; line-height: 16px; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.board.side .brow .hh-mark { font-size: calc(var(--bs) * 0.85); }
 .bhp { width: 80%; height: 3px; border-radius: 2px; background: var(--panel-2); overflow: hidden; }
 .bhp > div { height: 100%; background: var(--good); }
 .brow { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12.5px; white-space: nowrap; }
@@ -420,3 +547,25 @@ table.t th { color: var(--muted); font-weight: 500; }
 @media (max-width: 420px) {
   .brow .type-tab { display: none; }
 }
+/* Their Focus Sash's odds where it cuts the KO chance; and, with a what-if, what a square read before it. */
+.cell .sash { color: var(--warn); opacity: 1; }
+.cell.changed { box-shadow: inset 0 0 0 2px var(--warn); }
+.cell.changed.sel { box-shadow: inset 0 0 0 2px var(--warn), 0 0 0 2px var(--accent); }
+.cell .was { font-weight: 500; font-size: 9.5px; opacity: .8; }
+.cell.sure .was { color: var(--on-color); }
+/* What if: a switch-in or Mega of yours that changes the field, counted. */
+.whatif { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.whatif .wi { display: inline-flex; align-items: center; gap: 3px; padding: 1px 8px 1px 4px; border: 1px solid var(--border-strong); border-radius: 999px; background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
+.whatif .wi span { color: var(--muted); font-size: 11px; }
+.whatif .wi b { color: var(--warn); font-weight: 700; }
+.whatif .wi.on { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.whatif .wi .sprite, .whatif .wi .sprite-fallback { width: 28px; height: 28px; margin: -3px 0; }
+.whatif .wi.theirs { border-style: dashed; }
+.whatif .wi.theirs.on { border-style: solid; border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.whatif-note { color: var(--warn); }
+.board.side .whatif, .board.side .whatif-note { grid-column: 1 / -1; width: 0; min-width: 100%; }
+.board.side .whatif .wi { font-size: var(--bs); }
+.board.side .whatif .wi .sprite, .board.side .whatif .wi .sprite-fallback { width: calc(var(--bs) * 2.4); height: calc(var(--bs) * 2.4); }
+.board.side .cell .was { font-size: calc(var(--bs) * 0.72); }
+.board.side .brow .type-tab { height: calc(var(--bs) * 1.55); min-width: calc(var(--bs) * 1.9); }
+.board.side .brow .type-sym { width: calc(var(--bs) * 1.1); height: calc(var(--bs) * 1.1); }

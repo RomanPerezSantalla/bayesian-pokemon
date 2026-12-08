@@ -49,6 +49,12 @@ export interface MoveFx {
   mh?: [number, number];
   /** Showdown target, when not "normal" (the calc only has it for damaging moves). */
   tg?: string;
+  /** Accuracy, when it can miss (below 100; the calc's data has none). */
+  ac?: number;
+  /** An attack that never misses (no accuracy check: past evasion and Bright Powder too). */
+  nm?: 1;
+  /** A two-turn move: it charges on the first (Solar Beam, Meteor Beam, Dig, Fly…). */
+  chg?: 1;
 }
 
 const table = raw as unknown as Record<string, MoveFx>;

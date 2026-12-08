@@ -12,6 +12,7 @@ import {describe, lastPreviewAt, onReadings, useReader, type Reading} from '../.
 import {battleById} from '../../state/store';
 import {testLog} from '../../testlog';
 import {previewNameOf} from '../autoBattle';
+import {fieldTimer} from './narration/messages';
 import {misread, putRight} from './narration/misread';
 import {Narrator, type NarratorIO} from './narration/narrator';
 import {parseNarration, type NarrationEvent} from './narration/parse';
@@ -91,10 +92,17 @@ export function readingEvents(b: Battle, gen: Gen, mons: NarratorIO['mons'], r: 
       const mon = hpOwner(b, r);
       return mon && r.value !== null ? [{kind: 'hp', mon, value: r.value}] : [];
     }
-    case 'command':
-      return [{kind: 'endTurn'}];
+    case 'command': {
+      // The moves being chosen: the turn's over; its first field timer, the game's own count (messages.ts fieldTimer).
+      const timer = r.field ? fieldTimer(r.field) : null;
+      return [{kind: 'endTurn'}, ...(timer ? [{kind: 'timer' as const, timer}] : [])];
+    }
     case 'preview':
-      // Before the battle: the battle is made from it (autoBattle.ts).
+    case 'looks':
+      // Before the battle: the battle is made from it, and learns from its looks (autoBattle.ts).
+      return [];
+    case 'details':
+      // A team's details, as one is chosen: for the Teams page (gameTeams.ts).
       return [];
   }
 }
@@ -150,7 +158,8 @@ export function ScreenFeed({battleId, gen, result, run, ctxFor, onAskSwitch, onL
         // one of them after all.
         const said = r.kind === 'message' ? r.text : r.kind === 'popup' && r.side === 'opp' ? `The opposing ${r.text}`
           : r.kind === 'hp' && r.side === 'opp' && r.name ? `The opposing ${r.name}` : null;
-        const wrong = said ? misread(now, gen, allSpecies(gen), spaced(said)) : null;
+        // An HP box's name, a word or two, misreads more easily than a line: only where team preview's symbols fit it.
+        const wrong = said ? misread(now, gen, allSpecies(gen), spaced(said), r.kind === 'hp') : null;
         if (wrong) {
           const name = previewNameOf(latest.current.ctxFor(now).fmt, gen, wrong.name);
           testLog('screen-misread', {battle: battleId, slot: wrong.slot, was: now.oppPreview[wrong.slot], now: name, read: said});

@@ -674,25 +674,57 @@ export function computeBeliefs(fmt: FormatData, battle: Battle): Beliefs {
         ? [{name: f.tera, p: 1, prior: formeTera.get(f.tera)?.[1] ?? 0}]
         : [...formeTera.entries()].map(([name, [a, b]]) => ({name, p: a, prior: b})).sort((x, y) => y.p - x.p);
     }
-    return {
-      slot: j,
-      preview: space.preview,
-      space,
-      post: p,
-      prior: pr,
-      facts: f,
-      formes: aggregate(space, p, pr, h => space.formes[space.f[h]].species),
-      items: aggregate(space, p, pr, h => itemOf(space, h)),
-      abilities: aggregate(space, p, pr, h => space.formes[space.f[h]].abilities[space.a[h]]),
-      tera,
-      stats: statBeliefs(space, p, pr),
-      spreads: spreadBeliefs(space, p, pr),
-      moves: moveBeliefs(space, p, pr, f),
-      choiceBroken: choiceBroken[j],
-      megaAbilityOf: Object.fromEntries(space.formes.filter(fm => fm.megaAbility).map(fm => [fm.species, fm.megaAbility!])),
-    };
+    return summarize(j, space, p, pr, f, choiceBroken[j], tera);
   });
   return {mons, notes, ms: performance.now() - t0};
+}
+
+/** A belief from its posterior: what's shown of it (formes, items, abilities, stats, spreads, moves). */
+function summarize(
+  slot: number, space: MonSpace, p: Float64Array, pr: Float64Array, f: Facts, choiceBroken: boolean, tera: DistEntry[] | undefined,
+): MonBelief {
+  return {
+    slot,
+    preview: space.preview,
+    space,
+    post: p,
+    prior: pr,
+    facts: f,
+    formes: aggregate(space, p, pr, h => space.formes[space.f[h]].species),
+    items: aggregate(space, p, pr, h => itemOf(space, h)),
+    abilities: aggregate(space, p, pr, h => space.formes[space.f[h]].abilities[space.a[h]]),
+    tera,
+    stats: statBeliefs(space, p, pr),
+    spreads: spreadBeliefs(space, p, pr),
+    moves: moveBeliefs(space, p, pr, f),
+    choiceBroken,
+    megaAbilityOf: Object.fromEntries(space.formes.filter(fm => fm.megaAbility).map(fm => [fm.species, fm.megaAbility!])),
+  };
+}
+
+/**
+ * The belief taken to be one of these formes (the board's Mega X or Y counted, of a Charizard that hasn't Mega Evolved
+ * yet): its posterior and prior kept there, and what's shown of it worked out from them. As it is where none of it's
+ * left (evidence has ruled them out).
+ */
+export function assumingFormes(b: MonBelief, keep: (forme: string) => boolean): MonBelief {
+  const {space} = b;
+  const kept = space.formes.map(fm => keep(fm.species));
+  const p = new Float64Array(space.n);
+  const pr = new Float64Array(space.n);
+  let mass = 0;
+  let priorMass = 0;
+  for (let h = 0; h < space.n; h++) {
+    if (!kept[space.f[h]]) continue;
+    p[h] = b.post[h];
+    pr[h] = b.prior[h];
+    mass += p[h];
+    priorMass += pr[h];
+  }
+  if (!(mass > 1e-12) || !(priorMass > 0)) return b;
+  normalizeInPlace(p);
+  normalizeInPlace(pr);
+  return summarize(b.slot, space, p, pr, b.facts, b.choiceBroken, b.tera);
 }
 
 export {defaultCondition};

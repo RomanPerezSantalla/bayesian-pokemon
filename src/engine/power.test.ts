@@ -6,7 +6,7 @@ import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
 import {createBattle, uid} from './battle';
-import {makeField, makeMove, makePokemon, runCalc} from './calc';
+import {hitChances, makeField, makeMove, makePokemon, runCalc} from './calc';
 import {enduring, myHitLikelihood} from './likelihood';
 import {hitsOn, powerFromHistory} from './power';
 import type {ActionEvent, Battle, BattleEvent, HitResult, MonRef} from './types';
@@ -249,5 +249,90 @@ describe('Endure (9 Nov)', () => {
     const dist = new Map([[90, 0.5], [100, 0.5]]);
     expect(myHitLikelihood(dist, hitIt.hits[0], 150, false, false, true)).toBe(1);
     expect(myHitLikelihood(dist, hitIt.hits[0], 150, false)).toBe(0);
+  });
+});
+
+describe('hits the game rolls (6 Dec: a 2–5-hit move was taken as 3 hits)', () => {
+  const attacker = (g: ReturnType<typeof getGen>, species: string, ability: string, item?: string) =>
+    makePokemon(g, {species, level: 50, nature: 'Adamant', evs: [0, 32, 0, 0, 0, 32], ability, item});
+  const target = (g: ReturnType<typeof getGen>) => makePokemon(g, {species: 'Glimmora', level: 50, evs: [0, 0, 0, 0, 0, 0]});
+  const mean = (d: Map<number, number>) => [...d].reduce((s, [x, p]) => s + x * p, 0);
+
+  it('two to five 35/35/15/15%, Skill Link five, Loaded Dice four or five; Triple Axel and Population Bomb stop at a miss', () => {
+    const chomp = attacker(gen, 'Garchomp', 'Rough Skin');
+    expect(hitChances(gen, chomp, target(gen), 'Scale Shot')).toEqual([[2, 0.35], [3, 0.35], [4, 0.15], [5, 0.15]]);
+    expect(hitChances(gen, attacker(gen, 'Heracross-Mega', 'Skill Link'), target(gen), 'Pin Missile')).toEqual([[5, 1]]);
+    expect(hitChances(gen, chomp, target(gen), 'Dragon Darts')).toBeNull();
+    expect(hitChances(gen, chomp, target(gen), 'Earthquake')).toBeNull();
+    // Each hit after the first lands 90% of the time.
+    const axel = hitChances(gen, chomp, target(gen), 'Triple Axel')!;
+    expect(axel.map(([n]) => n)).toEqual([1, 2, 3]);
+    expect(axel.map(([, p]) => p).map(p => Math.round(p * 1000) / 1000)).toEqual([0.1, 0.09, 0.81]);
+    const bomb = hitChances(gen, attacker(gen, 'Maushold', 'Technician'), target(gen), 'Population Bomb')!;
+    expect(bomb).toHaveLength(10);
+    expect(bomb[9][1]).toBeCloseTo(0.9 ** 9, 6);
+    // Loaded Dice isn't in Champions; where it is (Scarlet and Violet), it makes them four or five, and Population Bomb 4–10.
+    const g9 = getGen(9);
+    expect(hitChances(g9, attacker(g9, 'Garchomp', 'Rough Skin', 'Loaded Dice'), target(g9), 'Scale Shot')).toEqual([[4, 0.5], [5, 0.5]]);
+    expect(hitChances(g9, attacker(g9, 'Maushold', 'Technician', 'Loaded Dice'), target(g9), 'Population Bomb')!.map(([n]) => n))
+      .toEqual([4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('the damage goes over every count, none told; told, just that one', () => {
+    const chomp = attacker(gen, 'Garchomp', 'Rough Skin');
+    const field = makeField('doubles', battle().live.field, 'opp');
+    const all = runCalc(gen, chomp, target(gen), makeMove(gen, 'Scale Shot'), field);
+    expect(all.byHits?.map(h => [h.n, h.p])).toEqual([[2, 0.35], [3, 0.35], [4, 0.15], [5, 0.15]]);
+    const two = runCalc(gen, chomp, target(gen), makeMove(gen, 'Scale Shot', {hits: 2}), field);
+    const five = runCalc(gen, chomp, target(gen), makeMove(gen, 'Scale Shot', {hits: 5}), field);
+    expect(two.byHits).toBeUndefined();
+    expect(Math.min(...all.dist.keys())).toBe(Math.min(...two.dist.keys()));
+    expect(Math.max(...all.dist.keys())).toBe(Math.max(...five.dist.keys()));
+    // 3.1 hits on average.
+    expect(mean(all.dist) / (mean(two.dist) / 2)).toBeCloseTo(3.1, 1);
+    expect([...all.dist.values()].reduce((s, p) => s + p, 0)).toBeCloseTo(1, 9);
+    // Skill Link: always five.
+    const hera = attacker(gen, 'Heracross-Mega', 'Skill Link');
+    const pin = runCalc(gen, hera, target(gen), makeMove(gen, 'Pin Missile'), field);
+    expect(mean(pin.dist)).toBeCloseTo(mean(runCalc(gen, hera, target(gen), makeMove(gen, 'Pin Missile', {hits: 5}), field).dist), 6);
+  });
+
+  it('on the board: the range from two hits to five, each count on its own, and no Focus Sash holds against it', async () => {
+    const {computeBeliefs} = await import('./posterior');
+    const {oppMoveInto} = await import('./predict');
+    const b = battle();
+    b.oppPreview = ['Garchomp', 'Basculegion', 'Annihilape', 'Abomasnow'];
+    const belief = computeBeliefs(fmt, b).mons[0]!;
+    // Into my Incineroar (slot 2 isn't out: the board's switch-in case, as the calc sees it).
+    const r = oppMoveInto(fmt, gen, b, belief, 0, 'Scale Shot', b.live)!;
+    expect(r.byHits?.map(h => h.n)).toEqual([2, 3, 4, 5]);
+    expect(r.byHits!.map(h => Math.round(h.p * 100))).toEqual([35, 35, 15, 15]);
+    const told = oppMoveInto(fmt, gen, b, belief, 0, 'Scale Shot', b.live, {hits: 2})!;
+    expect(told.byHits).toBeUndefined();
+    expect(r.byHits![0].lo).toBeCloseTo(told.lo, 0);
+    expect(r.byHits![0].hi).toBeCloseTo(told.hi, 0);
+    expect(r.byHits![3].hi / told.hi).toBeGreaterThan(2.3);
+    expect(r.lo).toBeLessThan(r.byHits![1].lo);
+    expect(r.hi).toBeGreaterThan(r.byHits![2].hi);
+    // My Glimmora holds a Focus Sash at full HP: it stops one hit's KO (Earthquake), never the second of several (Bone Rush).
+    const quake = oppMoveInto(fmt, gen, b, belief, 1, 'Earthquake', b.live)!;
+    expect(quake.sash).toBe(true);
+    expect(quake.ko).toBe(0);
+    const bones = oppMoveInto(fmt, gen, b, belief, 1, 'Bone Rush', b.live)!;
+    expect(bones.sash).toBeUndefined();
+    expect(bones.ko).toBeGreaterThan(0.99);
+  });
+
+  it("taken from the game unread, it's still several hits: one that KOs through a Focus Sash fits", async () => {
+    const {computeBeliefs} = await import('./posterior');
+    const b0 = battle();
+    b0.oppPreview = ['Garchomp', 'Basculegion', 'Annihilape', 'Abomasnow'];
+    // My Glimmora at full HP, holding a Focus Sash.
+    const full = b0.live.mons.me1.hp;
+    expect(full).toBeGreaterThan(100);
+    const ko = act(b0, opp(0), 'Bone Rush', 1, [hit(me(1), {hpBefore: full, hpAfter: 0, fainted: true})]);
+    const b = {...b0, events: [ko]};
+    const notes = computeBeliefs(fmt, b).notes;
+    expect(notes.filter(n => n.kind === 'conflict')).toEqual([]);
   });
 });

@@ -1,8 +1,10 @@
 /**
  * Team preview read off the screen: which of its two screens is up (choosing the four to bring, then standing by
  * with them numbered), and on it their six, each shown as an icon (a small 3D render), its types and its gender,
- * never its name. The icon is told apart by its colours, which stay the same whatever its pose (the game's renders
- * aren't posed as Showdown's are), against a table built from Showdown's renders (scripts/build-icons.mjs).
+ * never its name. The icon is told apart by its colours, which stay much the same whatever its pose (the game's
+ * renders aren't posed as Showdown's are), against a table built from Showdown's renders and the game's own looks of
+ * the species seen in games so far (scripts/build-icons.mjs): the game draws its own renders, paler and outlined, which
+ * Showdown's only come near (GAME_HANDICAP).
  * Pure functions on RGBA pixels, like vision.ts, so they run in the worker, the build script and tests alike.
  */
 import type {Pixels, Rect} from './vision';
@@ -23,8 +25,11 @@ export const IN_SLOT = {
   /** Right of the warning badge the standby screen can put at a slot's top left. */
   icon: {x: 56, y: 2, w: 132, h: 110},
 };
-/** In one of ours: its name (while choosing; a nickname if it has one), its number once picked (standing by). */
-export const IN_OUR_SLOT = {name: {x: 54, y: 6, w: 344, h: 40}, pick: {x: 8, y: 26, w: 64, h: 64}};
+/**
+ * In one of ours: its name (while choosing; a nickname if it has one), its number once picked (standing by), and while
+ * choosing its icon, at the panel's right end inside its pale border (measured 7 Dec on the phone's picture).
+ */
+export const IN_OUR_SLOT = {name: {x: 54, y: 6, w: 344, h: 40}, pick: {x: 8, y: 26, w: 64, h: 64}, icon: {x: 399, y: 2, w: 113, h: 92}};
 /** "Ranked Battles   Double Battle", at the top of both screens. */
 export const HEADER = {x: 740, y: 22, w: 560, h: 44};
 
@@ -47,14 +52,16 @@ export const TYPE_NAMES = [
 export type TypeName = (typeof TYPE_NAMES)[number];
 
 /**
- * Each type symbol's colour as symbolColour measures it: Scarlet and Violet's palette, which two recorded battles
- * matched to within a few levels, Dark a little darker. Normal, Fighting, Ice and Rock are the palette's (not seen yet).
+ * Each type symbol's colour as symbolColour measures it: the median over the 382 slots of 109 team previews (3 Oct to
+ * 7 Dec 2026) whose Pokémon the game's text confirmed, each type seen 12 times or more. Until 7 Dec these were Scarlet
+ * and Violet's palette, Fighting, Ice and Rock never measured: the game's Fighting is a softer orange than the
+ * palette's (255, 128, 0), 72 levels off, so every Fighting type had a point and more against its own symbol.
  */
 const TYPE_RGB: Record<TypeName, [number, number, number]> = {
-  Normal: [159, 161, 159], Fire: [233, 41, 40], Water: [40, 128, 238], Electric: [248, 193, 2], Grass: [62, 160, 39],
-  Ice: [61, 206, 243], Fighting: [255, 128, 0], Poison: [142, 64, 202], Ground: [143, 81, 32], Flying: [127, 184, 237],
-  Psychic: [239, 65, 118], Bug: [146, 163, 36], Rock: [175, 169, 129], Ghost: [114, 70, 114], Dragon: [81, 97, 221],
-  Dark: [80, 64, 64], Steel: [102, 162, 183], Fairy: [239, 122, 238],
+  Normal: [158, 158, 158], Fire: [228, 41, 40], Water: [40, 128, 237], Electric: [248, 194, 4], Grass: [65, 159, 42],
+  Ice: [80, 212, 241], Fighting: [223, 146, 62], Poison: [138, 64, 195], Ground: [140, 80, 33], Flying: [129, 184, 236],
+  Psychic: [236, 65, 117], Bug: [148, 162, 62], Rock: [189, 187, 160], Ghost: [110, 77, 109], Dragon: [84, 97, 211],
+  Dark: [77, 64, 63], Steel: [117, 161, 175], Fairy: [223, 133, 222],
 };
 
 /** A pixel of a slot's crimson panel (whatever shows through it). */
@@ -171,16 +178,19 @@ export function medianOf(frames: readonly Pixels[]): Pixels {
   return {width: W, height: H, data};
 }
 
-/** Which pixels are the icon (1): not the panel, laser specks and stray bits taken off, its outer edge peeled. */
-export function iconMask(px: Pixels): Uint8Array {
+/**
+ * Which pixels are the icon (1): not the panel, laser specks and stray bits taken off, its outer edge peeled. `panel`:
+ * a pixel of the panel behind it (theirs crimson, ours violet); `peel`: more of its edge peeled, a pixel each.
+ */
+export function iconMask(px: Pixels, panel: (r: number, g: number, b: number) => boolean = isPanel, peel = 0): Uint8Array {
   const {width: W, height: H, data: d} = px;
   let m: Uint8Array = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) m[i] = isPanel(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) ? 0 : 1;
+  for (let i = 0; i < W * H; i++) m[i] = panel(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) ? 0 : 1;
   // Opened (eroded, then grown back): lines a few pixels thin go.
   m = grow(shrink(m, W, H, 1), W, H, 1);
   m = largestParts(m, W, H);
   // Its edge blends into the panel: colours are taken from inside it.
-  return shrink(m, W, H, 1);
+  return shrink(m, W, H, 1 + peel);
 }
 
 function shrink(m: Uint8Array, W: number, H: number, r: number): Uint8Array {
@@ -260,23 +270,32 @@ const L_STEP = 100 / (BINS.L - 1);
 const AB_MIN = -64;
 const AB_STEP = 128 / (BINS.a - 1);
 
-/** An icon's colours: how much of it falls in each Lab bin (summing to 1). `mask`: its pixels (1). */
-export function colourHistogram(px: Pixels, mask: Uint8Array): Float32Array {
+/** A Lab colour into a histogram, `weight` of it shared between the bins around it. */
+export function addColour(hist: Float32Array, L: number, A: number, B: number, weight = 1): void {
+  const fl = Math.min(BINS.L - 1.001, Math.max(0, L / L_STEP));
+  const fa = Math.min(BINS.a - 1.001, Math.max(0, (A - AB_MIN) / AB_STEP));
+  const fb = Math.min(BINS.b - 1.001, Math.max(0, (B - AB_MIN) / AB_STEP));
+  const [l0, a0, b0] = [Math.floor(fl), Math.floor(fa), Math.floor(fb)];
+  const [tl, ta, tb] = [fl - l0, fa - a0, fb - b0];
+  for (let dl = 0; dl < 2; dl++) for (let da = 0; da < 2; da++) for (let db = 0; db < 2; db++) {
+    const w = (dl ? tl : 1 - tl) * (da ? ta : 1 - ta) * (db ? tb : 1 - tb);
+    hist[((l0 + dl) * BINS.a + a0 + da) * BINS.b + b0 + db] += weight * w;
+  }
+}
+
+/**
+ * An icon's colours: how much of it falls in each Lab bin (summing to 1). `mask`: its pixels (1); `tone`: a change to
+ * each pixel's colour first (scripts/build-icons.mjs: Showdown's renders made more like the game's icons).
+ */
+export function colourHistogram(px: Pixels, mask: Uint8Array, tone?: (L: number, a: number, b: number) => [number, number, number]): Float32Array {
   const hist = new Float32Array(BINS.L * BINS.a * BINS.b);
   const d = px.data;
   let n = 0;
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
     const [L, A, B] = lab(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
-    const fl = Math.min(BINS.L - 1.001, Math.max(0, L / L_STEP));
-    const fa = Math.min(BINS.a - 1.001, Math.max(0, (A - AB_MIN) / AB_STEP));
-    const fb = Math.min(BINS.b - 1.001, Math.max(0, (B - AB_MIN) / AB_STEP));
-    const [l0, a0, b0] = [Math.floor(fl), Math.floor(fa), Math.floor(fb)];
-    const [tl, ta, tb] = [fl - l0, fa - a0, fb - b0];
-    for (let dl = 0; dl < 2; dl++) for (let da = 0; da < 2; da++) for (let db = 0; db < 2; db++) {
-      const w = (dl ? tl : 1 - tl) * (da ? ta : 1 - ta) * (db ? tb : 1 - tb);
-      hist[((l0 + dl) * BINS.a + a0 + da) * BINS.b + b0 + db] += w;
-    }
+    if (tone) addColour(hist, ...tone(L, A, B));
+    else addColour(hist, L, A, B);
     n++;
   }
   if (n) for (let k = 0; k < hist.length; k++) hist[k] /= n;
@@ -334,13 +353,40 @@ export function lookAtOurs(slot: Pixels, scale: number): OurLook {
   return {types: [symbolColour(sub(IN_SLOT.types[0])), symbolColour(sub(IN_SLOT.types[1]))], gender: genderMark(sub(IN_SLOT.gender))};
 }
 
+/** A pixel of one of our slots' violet panels (or their navy stripes standing by), red and green about even in it. */
+export function isOurViolet(r: number, g: number, b: number): boolean {
+  return b > 85 && b > 1.6 * r && b > 1.8 * g && r >= 0.6 * g;
+}
+
 /**
- * A pixel of one of our slots' panels standing by: yellow-green once picked, violet (or its navy stripes) if not, red
- * and green about even in it (the ♂ mark's blue has no red). A Bug or Dragon symbol comes near one of them, but never
- * without its white glyph (noOurSymbol).
+ * A pixel of one of our slots' panels standing by: yellow-green once picked, violet if not (the ♂ mark's blue has no
+ * red). A Bug or Dragon symbol comes near one of them, but never without its white glyph (noOurSymbol).
  */
 export function isOurPanel(r: number, g: number, b: number): boolean {
-  return (g > 170 && r > 110 && r < 215 && b < 100 && g - b > 90) || (b > 85 && b > 1.6 * r && b > 1.8 * g && r >= 0.6 * g);
+  return (g > 170 && r > 110 && r < 215 && b < 100 && g - b > 90) || isOurViolet(r, g, b);
+}
+
+/** How much of the left edge of one of our icons' boxes is the violet panel when it's the plain one (all of it, 7 Dec). */
+const OUR_PANEL_EDGE = 0.9;
+
+/**
+ * One of our icons while choosing (`icon`: the picture in IN_OUR_SLOT.icon): its colours as theirs are taken, or null
+ * if the panel behind it isn't the plain violet (picked, or the scene showing through: then it's not the icon alone).
+ * The violet blends further into an icon's edge than their crimson does: a pixel more is peeled (on 7 Dec, four of
+ * ours came 0.08 to 0.11 from their side's game looks so, 0.10 to 0.13 not).
+ */
+export function lookAtOurIcon(icon: Pixels): {colours: Float32Array; size: number} | null {
+  const {width: W, height: H, data: d} = icon;
+  const edge = Math.max(2, Math.round(W / 10));
+  let violet = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < edge; x++) {
+    const i = (y * W + x) * 4;
+    if (isOurViolet(d[i], d[i + 1], d[i + 2])) violet++;
+  }
+  if (violet < OUR_PANEL_EDGE * edge * H) return null;
+  const mask = iconMask(icon, isOurViolet, 1);
+  const size = mask.reduce((n, v) => n + v, 0);
+  return size ? {colours: roots(colourHistogram(icon, mask)), size} : null;
 }
 
 /** No symbol in one of our type places, just the panel (a single type shows on the right). */
@@ -348,7 +394,10 @@ export const noOurSymbol = (s: TypeMark) => s.white < 0.15 && isOurPanel(...s.rg
 
 const roots = (h: Float32Array) => h.map(Math.sqrt);
 
-/** A species in the icon table: what team preview shows of it, and its colours (square roots), normal and shiny. */
+/**
+ * A species in the icon table: what team preview shows of it, and its colours (square roots): Showdown's renders,
+ * normal and shiny, and as the game itself has shown it at team preview (`game`, none for a species not seen yet).
+ */
 export interface IconEntry {
   name: string;
   types: TypeName[];
@@ -356,6 +405,7 @@ export interface IconEntry {
   gender: '' | 'M' | 'F' | 'N';
   normal: Float32Array;
   shiny: Float32Array;
+  game: Float32Array[];
 }
 
 /** As src/data/icons.gen.json keeps it: each histogram's square roots a byte a bin, zeros skipped, in base64. */
@@ -365,6 +415,7 @@ export interface StoredIcon {
   gender?: string;
   normal: string;
   shiny: string;
+  game?: string[];
 }
 
 /** Square roots (summing to 1 squared) as stored: pairs of (zero bins skipped, value in 255ths), in base64. */
@@ -406,7 +457,38 @@ export function iconTable(stored: readonly StoredIcon[]): IconEntry[] {
     gender: (s.gender ?? '') as IconEntry['gender'],
     normal: unpackColours(s.normal),
     shiny: unpackColours(s.shiny),
+    game: (s.game ?? []).map(g => unpackColours(g)),
   }));
+}
+
+/** One of their slots' look as a battle keeps it (Battle.oppLooks): to learn its species' look once the battle shows it. */
+export interface KeptLook {
+  /** Its colours as packColours packs them. */
+  colours: string;
+  types: [TypeMark, TypeMark];
+  gender: SlotLook['gender'];
+}
+
+export const keepLook = (look: SlotLook): KeptLook => ({colours: packColours(look.colours), types: look.types, gender: look.gender});
+
+/** Looks the game has shown of species in games played (src/screen/learnt.ts), packed, by their entries' names. */
+export type LearntLooks = Readonly<Record<string, readonly string[]>>;
+
+/** Two looks of a species this near are one (seen again). */
+export const SAME_LOOK = 0.05;
+
+/** The table with looks learnt in games played among its species' game looks (one it has already, near enough, isn't). */
+export function withLearnt(table: readonly IconEntry[], learnt: LearntLooks): IconEntry[] {
+  return table.map(e => {
+    const more = learnt[e.name];
+    if (!more?.length) return e;
+    const game = [...e.game];
+    for (const packed of more) {
+      const look = unpackColours(packed);
+      if (game.every(g => colourDistance(g, look) >= SAME_LOOK)) game.push(look);
+    }
+    return game.length === e.game.length ? e : {...e, game};
+  });
 }
 
 /** How unlike two icons' colours are (their histograms' square roots): 0 the same, 1 nothing in common (Hellinger). */
@@ -441,6 +523,17 @@ export interface IconGuess {
   cost: number;
 }
 
+/**
+ * What a look of the game's own counts against Showdown's renders: as near as it is, plus this. The game draws its
+ * own icons, paler and outlined (often in another pose), and Showdown's glossy renders only come near them, toned as
+ * they are (scripts/build-icons.mjs): a slot is some 0.05 from its species' game looks, but 0.33 on average from its
+ * render, and seldom within 0.25 of another species' game look. Taken as near as they are, the species seen before
+ * would win every close call against those not seen yet; with this added, a game look wins when it's the one. Over
+ * the 109 team previews logged by 7 Dec (each game read with the looks from the others), anything from 0.05 to 0.25
+ * read the same 380 of 382 confirmed slots right.
+ */
+export const GAME_HANDICAP = 0.15;
+
 /** The species that fit a slot best, best first: colours, types and gender mark added up, one guess a species. */
 export function rankIcons(look: SlotLook, table: readonly IconEntry[], n = 5): IconGuess[] {
   const all: IconGuess[] = [];
@@ -448,7 +541,9 @@ export function rankIcons(look: SlotLook, table: readonly IconEntry[], n = 5): I
     const fixed = typeCost(look, e.types) + genderCost(look.gender, e.gender);
     const normal = colourDistance(look.colours, e.normal);
     const shiny = colourDistance(look.colours, e.shiny);
-    all.push({name: e.name, shiny: shiny < normal, cost: fixed + Math.min(normal, shiny)});
+    let colour = Math.min(normal, shiny);
+    for (const g of e.game) colour = Math.min(colour, colourDistance(look.colours, g) + GAME_HANDICAP);
+    all.push({name: e.name, shiny: shiny < normal, cost: fixed + colour});
   }
   return all.sort((a, b) => a.cost - b.cost).slice(0, n);
 }

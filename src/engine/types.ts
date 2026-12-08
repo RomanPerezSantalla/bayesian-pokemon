@@ -1,5 +1,6 @@
 import type {BoostID} from '../data/dex';
 import type {PokemonSet} from '../data/paste';
+import type {KeptLook} from '../screen/preview';
 
 export type SideID = 'me' | 'opp';
 
@@ -74,6 +75,21 @@ export interface MonCondition {
   seeded?: boolean;
   /** Salt Cure: 1/8 of its HP at the end of each turn (1/4 for a Water or Steel type), until it leaves the field. */
   salted?: boolean;
+  /**
+   * Slow Start (Regigigas): the ends of turns to come before it lets go, Attack and Speed halved meanwhile (`abilityOn`).
+   * 5 from a lead or one sent in between turns; 6 from one that came in during a turn, which isn't one of its 5.
+   */
+  slowStart?: number;
+  /**
+   * It left the field with its item gone: Unburden's doubled Speed doesn't come back with it (it lasts one stay; 5 Dec,
+   * a Sneasler back in under Trick Room was taken to move last at 344 Speed, its real 172 moving it first).
+   */
+  unburdenSpent?: boolean;
+  /**
+   * A Tatsugiri gone into its Dondozo (Commander): the Dondozo's slot. It can't be hit and doesn't move while that one
+   * stands beside it (state.ts inCommand).
+   */
+  commanding?: number;
 }
 
 export type Weather = 'Sun' | 'Rain' | 'Sand' | 'Snow' | 'Harsh Sunshine' | 'Heavy Rain' | 'Strong Winds';
@@ -154,6 +170,11 @@ export interface HitResult {
   unread?: boolean;
   /** Its HP before this hit was unknown (an earlier hit went unread): the reading after only resyncs the HP. */
   beforeUnknown?: boolean;
+  /**
+   * Through its Protect, for part of the damage ("…couldn't fully protect itself and got hurt!": Mega Excadrill's
+   * Piercing Drill, which the calc doesn't know): the HP after is kept, but it's no damage evidence.
+   */
+  pierced?: boolean;
   /**
    * Reaction to this move's stat drop (Defiant, Competitive, Clear Amulet, White Herb…).
    * undefined: not asked. null: asked, nothing shown (evidence too).
@@ -304,6 +325,11 @@ export interface Battle {
    * might be, and whether the one taken stood out. The battle's text naming another corrects it.
    */
   oppRead?: {alts: string[]; sure: boolean}[];
+  /**
+   * Their six's looks at team preview as the screen reader saw them, by slot: each one the battle shows teaches its
+   * species' look (src/screen/learnt.ts), and their type symbols say where one named that isn't among them can be.
+   */
+  oppLooks?: KeptLook[];
   /** My team slots brought to this battle (all six if unset). */
   brought?: number[];
   events: BattleEvent[];
@@ -312,8 +338,9 @@ export interface Battle {
   settings: BattleSettings;
   /**
    * Who predictions count as Mega Evolving where you said otherwise than they would (the switch
-   * on the Mega note and your cards): theirs by slot (true: as Mega, false: as it is); yours, the
-   * slot, or null for none.
+   * on the Mega note and your cards): theirs by slot (true: as Mega, false: as it is; a Mega's
+   * name: as that one, of more than one it could be, Charizard-Mega-X); yours, the slot, or null
+   * for none.
    */
-  megaPlan?: {opp?: Record<number, boolean>; me?: number | null};
+  megaPlan?: {opp?: Record<number, boolean | string>; me?: number | null};
 }

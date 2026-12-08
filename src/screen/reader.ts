@@ -6,6 +6,7 @@
 import {useSyncExternalStore} from 'react';
 import {testLog, testLogOn} from '../testlog';
 import {onCaptureTick} from './capture';
+import {learntLooks, onLearnt} from './learnt';
 import type {OcrIn, OcrOut, Reading} from './ocrWorker';
 
 export type {Reading} from './ocrWorker';
@@ -75,6 +76,8 @@ export function startReader() {
     worker.onmessage = (e: MessageEvent<OcrOut>) => received(e.data);
     worker.onerror = e => set({status: 'error', error: e.message || 'the reader stopped'});
     send({type: 'load', base: document.baseURI});
+    // The looks learnt in games played, for team preview (and again whenever more are: below).
+    send({type: 'looks', looks: learntLooks()});
   } else if (ready) {
     // Loaded the last time capturing started: reading again straight away.
     set({status: 'reading'});
@@ -96,6 +99,8 @@ export function stopReader() {
 function send(m: OcrIn, transfer: Transferable[] = []) {
   worker?.postMessage(m, transfer);
 }
+
+onLearnt(looks => send({type: 'looks', looks}));
 
 /** A frame sent from feedFrames, waiting for its reading. */
 let fed: (() => void) | null = null;
@@ -162,6 +167,8 @@ export function describe(r: Reading): string {
     case 'popup': return `${r.side === 'opp' ? 'their ' : ''}${r.text}`;
     case 'hp': return `${r.name || '?'} ${r.value ?? r.raw}${r.side === 'opp' ? '%' : ''}`;
     case 'command': return `choosing moves${r.field ? ` (${r.field})` : ''}`;
+    case 'looks': return `team preview looked at (${r.theirs.length} of theirs, ${r.ours.filter(Boolean).length} of yours)`;
+    case 'details': return `team “${r.team}” (${r.tab === 'moves' ? 'Moves & More' : 'Stats'}): ${r.cards.map(c => c.name || '?').join(', ')}`;
     case 'preview': {
       const theirs = r.theirs.map(g => (g[0] ? `${g[0].name}${g[0].shiny ? '*' : ''}` : '?')).join(', ');
       const mine = r.picks ? `; picked ${r.picks.map(p => p ?? '-').join(' ')}` : r.names ? `; yours ${r.names.join(', ')}` : '';

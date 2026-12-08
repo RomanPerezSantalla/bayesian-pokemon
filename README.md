@@ -36,9 +36,11 @@ tests and a build on each push, `.github/workflows/ci.yml`; it doesn't deploy an
   in-game Battle Data at `/official/…`, cached at Cloudflare's edge (the index for an hour, a dated
   snapshot for a day). The fan site behind it, championsbattledata.com, then sees about one request
   per Cloudflare location instead of one per visitor, and its hiccups don't reach anyone. On any other
-  host the app fetches the fan site directly, as it does if the function fails. `npm run dev` and
-  `npm run preview` proxy `/official/` the same way (without the cache). To check it after deploying,
-  open `/official/index.json` on your site.
+  host the app fetches the fan site directly, as it does if the function fails. `npm run dev`,
+  `npm run preview` and `npm run phone` answer `/official/` from the fan site too, keeping each answer in
+  `.cache/official/` and serving that copy when the site can't be reached (after 8 s): a browser profile
+  with no copy of its own still gets the in-game data then. To check it after deploying, open
+  `/official/index.json` on your site.
 - **Link previews:** set `SITE_URL` (your address, e.g. `https://example.com/`) in the Pages project's
   environment variables, and shared links get the page's address and icon (`og:url`, `og:image`);
   the title and description are there either way.
@@ -51,7 +53,11 @@ Scan the QR code it prints with the phone's camera. The first run downloads `clo
 (or install it: `winget install --id Cloudflare.cloudflared`).
 
 - The test copy is rebuilt whenever a source file changes: reload the page on the phone to get it (pull
-  down on any page but a battle, where pull-to-refresh is off so a stray pull can't reload mid-turn).
+  down on any page but a battle, where pull-to-refresh is off so a stray pull can't reload mid-turn). A page
+  left open keeps working meanwhile: earlier builds' files are kept for a day, since the page loads the worker
+  that works a battle out only when the first battle needs it, by its name in the page's own build (with them
+  emptied out, a battle's board never came). Should it miss one anyway (after a deploy, say), the battle says
+  so, with a button to reload, and the offline cache doesn't keep the app's page in place of the file.
 - It reports back to the PC: undos, errors and the screen capture's starts and stops in
   `.cache/phone-log.jsonl`, with a line in the terminal as they happen; each battle as it's saved, in
   `.cache/phone-battles/`; and while the game's screen is captured, its frames (twice a second, when
@@ -137,8 +143,32 @@ public Champions VGC replays: how often each species leads when it's in the six,
 didn't lead, and which pairs go together more or less often than that (a weather setter and its partner lead
 together; two Fake Out users rarely do). Take them as leanings: players pick leads for the matchup, and even one
 player with one team repeated a lead under a third of the time. Tested on players it wasn't counted from, the real
-lead pair was in its top five 53% of the time (33% at random) and its first pick was right 16% of the time (7%);
-its likeliest back two were right 30% of the time (17%).
+lead pair was in its top five 58% of the time (33% at random) and its first pick was right 17% of the time (7%);
+its likeliest back two were right 28% of the time (17%).
+
+**Matchups (team preview).** Under the leads, each of their six (rows) against each of yours (columns), one on one
+as if both led (`src/engine/matrix.ts`, worked out in the worker a square at a time after the rest, taking turns with
+Trick Room's counter: a few seconds for all 36). A square is your chance to win that duel, green to red, with how soon your best attack KOs
+theirs (▲) and how soon the worst of theirs KOs yours (▼), and who moves first: *1st*, *2nd*, or *2nd 63%* where its
+spread or a Choice Scarf may go either way. The duel: the entry abilities go off (fastest first) and the Megas as the
+board has them, then each side uses one attack a turn, yours the one that does best against all it may be, theirs the
+one that does worst for you of those it has, each as likely as its sets run it; priority, then Speed; the first to
+take the other's HP wins, within four uses (past that a draw, half each). Its sets are taken whole, so a Choice Scarf
+set's Speed goes with its own damage, not a Choice Specs set's. Between hits, as for Trick Room's counter: misses, a
+Focus Sash or Sturdy from full HP, Disguise, berries, Leftovers, Multiscale, Knock Off taking the item, and the
+attacker's own drops and rises (Draco Meteor, Make It Rain); Speed going up or down a stage a use turns the order
+from the second turn (a Scale Shot Garchomp outspeeds a Choice Scarf Regidrago after one; Icy Wind, Electroweb, as
+Clear Body or a Clear Amulet let them). Not counted: Fake Out, Protect, switching, the partners, status moves, Trick
+Room and Tailwind, recoil, Defiant against a drop, Explosion (its user faints). A *!* marks a square lost to a coverage move (a type of none of its own) that
+not every set runs: the one easy to miss at team preview. The last column counts yours ahead of each of theirs (60%
+or more); where none are, the header names it, folded or not. Tap a square for why: the Speeds, your attacks and its
+(how often it runs each, the one that beats yours in red), what holds a hit from full HP (*Its Focus Sash (on 72% of
+its sets) holds against your Heat Wave*) and, where it's yours, your chance should a Fake Out or a hit from its partner
+break it first (a Focus Sash Gengar against a Torkoal in sun: 99%, broken first 2%; on the square's title too where it's
+5 points or more), the race (*Your Kingambit needs five or more to KO it, it
+two hits to KO yours, and it moves first: you win 24%*), and what turns it (*Should it run Low Kick (42% of its sets),
+you win 0%; if not, 42%*). With four of yours chosen, the other two are faded and left out of the counts. It folds to
+one line once the battle's under way (a tap opens it).
 
 **At a glance:** the move order of everyone on the field (by Speed, flipped under Trick Room, with odds
 where it's close), then the board: every hit this turn, by icon, in two grids. *You hit*: your moves (rows) into
@@ -149,11 +179,101 @@ square is the verdict from its target's HP then: a sure KO, a KO chance (its bar
 such hits it takes (2HKO, 2–3HKO…; four or more fade), with the 95% damage range under it (over rolls and the
 possible sets); green squares are yours to land, red ones theirs. Tap one for its HP bar (solid = surely left,
 striped = depends on the roll and their set) and notes. A line sets each Pokémon's moves off from the next's.
+Where their Focus Sash is what keeps a KO from being sure (at full HP, a hit that would KO leaves it at 1 HP),
+the square says how likely it holds one: *KO 28%* over *113–175%* reads *Sash 72%* under it (Whimsicott, 78% of
+which hold one in the in-game data, on 28 Nov). Sturdy holds the same way, unless the attacker has Mold Breaker
+(Teravolt, Turboblaze): about *Sturdy 80%* on a Hisuian Avalugg, *Sturdy* on yours. A Mega Skarmory has none (its ability is
+Stalwart), so on one that may Mega Evolve this turn the odds are lower. A priority move Psychic Terrain stops (on one on the ground), or
+Armor Tail, Queenly Majesty or Dazzling, is *blocked*, not *immune*: its type would have it hit.
+A move the game rolls the hits of (Scale Shot, Rock Blast, Bullet Seed: two to five) is counted over every
+count, each as likely as the game makes it (two or three hits 35% each, four or five 15%; Skill Link always five;
+Triple Axel and Population Bomb stop at the first hit that misses), so its range is wide and its KO chance is the
+real one; tap the square for each count's own range. It used to be taken as three hits: on 5 Dec a Scale Shot
+shown as 89–121% into a Sneasler hit twice for 67% (now 63–194%, KO 60%). Once the game says how many times a
+move hit, that number is what the logged hit counts. A Focus Sash stops no KO from a move that hits more than once.
 
-*Side by side* (or M) is the matrix view, for the middle of a turn: the move order with both grids beside each other
-(one above the other where the window's too narrow), the field's tiles, log and side panel put away, each square's
-damage range first and its verdict under it; *Regular view* (or M again) brings the rest back. The screen reader
-goes on logging either way, and the choice is kept in this browser.
+**Two views.** The battle screen opens in the *basic* view, for the middle of a turn: the move order and what's up
+on the field, big, over both grids side by side (one above the other where the window's too narrow; text and icons
+grow with the window). The order has each Pokémon on the field by icon, with its Speed (a range for theirs), its
+status and stat changes, › between each (with the odds where it's close; flipped under Trick Room), those that
+have moved this turn faded and the next one ringed: tap one to log its move. The field has the weather, terrain and
+rooms, then their side's and yours (screens, Tailwind, hazards), each with the turns it has left counting the
+current one (*last turn* at 1; *5 or 8* while their setter may hold the item that stretches it, *3?* once it's past
+5 that way). Before both sides are out, their likely leads are there instead. *Details* (or M) opens the full
+view: the field's tiles with their HP, the log, the panel on the right with their sets and spreads, the board one
+grid above the other with its key. The browser's Back (the mouse's back button, Alt+←), *◂ Basic* or M again goes
+back. The screen reader goes on logging either way (its lines go under the board in the basic view), and the full
+view is kept in this browser for that battle: a new one starts basic.
+
+*Watch for* (at the top, in either view) is what to expect from their six, from team preview on: a row each for
+their priority attacks, Trick Room and Wide Guard (`src/ui/battle/watch.ts`), each Pokémon by its sprite with how
+many of its sets have it, or *seen*.
+
+- *Priority*: attacks that go first: Fake Out, Sucker Punch, Extreme Speed, Aqua Jet and the like, Grassy Glide
+  (first in Grassy Terrain), a Gale Wings Pokémon's Flying moves (as often as it has both) and a Triage one's
+  draining moves. From a tenth of its sets, or once seen. Moves that go first but hit nothing (Protect, Wide Guard,
+  Prankster's) aren't counted.
+- *Trick Room*: every setter and how often, an odd one (a Pokémon few use, or one that seldom sets it) marked *odd*;
+  on a slow six (two or more at base Speed 50 or less), the ones that don't run it but can learn it.
+- *Wide Guard*: who can block your spread moves, from a tenth of its sets.
+
+A row with nothing says *none*; hovering a Pokémon gives the details (Fake Out's +3, Grassy Glide's terrain). Once
+their four are in, only those are listed. The odds are the same beliefs the board uses, so it all firms up as the
+battle shows more. Open until the first turn ends, then one line of sprites; a tap opens or folds it.
+
+Beside each setter, at team preview, *KO first*: the two of yours that KO it before Trick Room goes up, and how often
+(`src/engine/combo.ts`, worked out in the worker a few seconds after the rest, one setter and partner at a time).
+Hovering it gives the whole line. Trick Room moves last (−7), so every attack that turn lands first, and it comes
+down to whether two hits take it from full HP as its item and ability let them: a Focus Sash or Sturdy holds against one hit but not two (nor a multi-hit move), a Sitrus or Oran Berry heals
+between them, a resist berry softens only the first of its type, Disguise takes the first whole for an eighth of its
+HP (Weakness Policy changes nothing here: it raises Attack and Sp. Atk); misses counted (Bright Powder, Compound Eyes,
+Thunder in rain, No Guard), and the turn as it would be (entry abilities in Speed order, Megas, its seed in its terrain). Then what its
+partner does about it, each as likely as it has it, taken to do the one that leaves you least: Fake Out on one of yours
+(not one immune: Inner Focus, a Ghost type, one on the ground in Psychic Terrain, beside Armor Tail), Follow Me, Rage
+Powder or Ally Switch taking your single-target hits (not a spread move, nor Stalwart or Snipe Shot), Wide Guard,
+Quick Guard, After You; its Armor Tail or Dazzling stops your priority, its Lightning Rod or Storm Drain your Electric
+or Water moves. One of yours may Fake Out the partner first instead, the other hitting the setter alone. Every two of
+yours beside each of their other five, weighed by how often each leads beside it (the *Likely leads* table), and the
+best two that can play make the line: *Lead Kingambit + Gengar in case Hatterene leads (45%): Kingambit's Iron Head and
+Gengar's Sludge Bomb KO it before Trick Room goes up, 82%. Watch Incineroar beside it (43% of its leads): its Fake Out
+on Kingambit leaves you 12%.* Less likely to lead, *Should it lead…*; where none do it surely, the best there is; and
+where its partners are what stops them, *No two of yours KO Farigiraf before Trick Room goes up past its partners:
+Incineroar's Fake Out stops them*.
+
+Until 7 Dec it warned of gimmicks too: plans their six could make (a partner's Bulldoze into its own Weakness Policy
+Bellibolt), evasion, one-hit KOs, Baton Pass, Imprison. They're gone: without a database of known gimmicks, rules
+miss most of what players do and get some wrong (one warned of a partner's Bulldoze into a Competitive Empoleon,
+which only a foe's drop sets off).
+
+Champions has its own movepools, which no package has: what a Pokémon can learn (for *can learn it*) is Showdown's
+Champions learnsets (older games' for the few they don't list) plus the Showdown ladder's moves for it (`npm run
+data:moves` builds `src/data/learns.gen.json`), and what the in-game data lists.
+
+*What if* (above the grids) counts a move of yours that changes the field before anyone moves: one on your bench
+whose entry changes the turn (a weather or terrain setter, Intimidate) coming in for one of yours on the field (a
+chip for each), or a Mega that brings a weather or terrain (Mega Charizard Y's sun; its column's *Mega* tag names
+it too). With a switch counted the board is that turn's: the one coming in is there to be hit (after entry hazards,
+with its ability's effects: its terrain, Intimidate and how theirs take it, seeds that go off) and doesn't move, the
+one it replaces is gone from the move order and can't come back, and each square that reads otherwise than now is
+outlined with what it was; the line above says what changed (*Psychic Terrain instead of Grassy Terrain*). A
+Psychic Surge setter coming in against Rillaboom, say: its Fake Out *blocked* on yours on the ground, its Grass moves
+without the terrain's boost (Grassy Glide without its priority), a Psychic Seed on your other one going off. A new
+turn, or anyone coming in or going, clears it.
+
+Theirs have chips too, dashed (red once counted): one that may be in their back (seen there, or by the leads table's
+odds) whose likeliest entry changes the turn (Pelipper's rain, Incineroar's Intimidate: at least half the time), in
+for each of theirs on the field; it's there to be hit, with that ability, and doesn't move.
+
+Several setters can act in one turn, and they go as the game has them: two of yours can come in at once (a chip for
+each place: tapping one that brings in the same Pokémon, or takes out the same one, replaces it), and theirs with
+them, in the Speed order of those going out (the faster first, the slower under Trick Room; theirs by their likeliest
+Speed), so the last one's weather or terrain stays where they clash; then the Megas evolve, by Speed too, so a Mega's weather comes after any switch-in's (theirs coming in
+don't undo it) and, with one on each side, the slower one's stays. Their partner's Mega counts for the other one's
+squares too (a Mega Charizard Y's sun on the turn it evolves).
+
+One of theirs no usage data covers (in neither the in-game Battle Data nor Showdown's: newer than both, or too rare)
+is named above the board: only the moves it has used show for it. On 28 Nov a browser profile without the in-game
+data went by Showdown's August data, where Rillaboom isn't, and its Grassy Glide (in 96% of its sets) never showed.
 
 A Pokémon coming in is hit as it would be then, the way the live state does a switch: entry hazards first, then
 its entry ability for each it may have (Intimidate, and how the other side takes it: Defiant, Competitive,
@@ -166,8 +286,11 @@ their bench come a moment after the rest (one Pokémon at a time, stopped for a 
 never held up; hypotheses that look the same to a calc (stats that matter to it, items that change nothing) are
 pooled, which made the damage calcs two to five times faster.
 
-Each move carries its type symbol, as the Switch games draw it (Aerilate's Hyper Voice lands as Flying; Mega
-Lopunny's Scrappy Close Combat on a Ghost as ×2, not the chart's ×0; Ring Target, Gravity, Freeze-Dry likewise).
+Each move carries its type symbol as it lands, as the Switch games draw it (Aerilate's Hyper Voice as Flying, a Mega
+Gardevoir's Pixilate one as Fairy, and Normal again with its Mega switched off; Mega Lopunny's Scrappy Close Combat
+on a Ghost as ×2, not the chart's ×0; Ring Target, Gravity, Freeze-Dry likewise). A team that names the Mega and its
+ability ("Gardevoir-Mega @ Gardevoirite, Ability: Pixilate", as Champions' sheets show it) has its own ability until
+it evolves, not the Mega's (1 Dec: an unevolved Gardevoir's Hyper Voice had come out Fairy).
 Every attack they plausibly have is worked out (3%+), since on turn one nothing is known; the board lists each
 one's four likeliest, plus any likely one that could KO, and the rest are a tap away. A move whose power the turn
 decides has a *×2* button on its row that counts it so: Round, where its partner on the field has Round too (used
@@ -177,8 +300,23 @@ all out. Each is worked out both ways, so the button changes nothing but which i
 with two out is one dart at each; its *×2* is both darts at one, when the other is protected, immune or gone. A Pokémon that can still Mega Evolve is
 counted as its Mega for damage and Speed (it evolves before anyone moves), weather included for Drought and co.,
 until it moves without doing so: then it's counted as it is (the stone may be kept for another, or for later), and
-the note says so. Only one of yours on the field is counted, the first that hasn't let a turn go by, since a side
-has one Mega. The *Mega* / *no Mega* tag under its icon, and the note's switch, count it the other way. The panel
+the note says so. Once a move of the turn is logged, none on the field that hasn't evolved is counted for the rest of it,
+whatever was said (Mega Evolution comes before the turn's moves), and its switches go till the next turn (6 Dec: a board
+had counted a Staraptor as Mega after a Make It Rain had hit it). Only one of yours on the field is counted, the first that hasn't let a turn go by, since a side
+has one Mega. The *☑ Mega* switch under its icon, and beside it on its own moves' first row (ticked and coloured while
+every square counts the Mega, an empty *☐ Mega* when they count it as it is), and the note's switch, count it the
+other way: before it evolves, tap it to see its hits both ways; and *☐ HH* the same way for Helping Hand, under one that may use it
+(theirs 15% of the time or more, or seen using it, with how likely; yours with it in the set) and on its first row:
+ticked, its partner's hits that turn are ×1.5 and its rows say *HH ×1.5* (one a side; a new turn clears it; one
+logged using it this turn is ticked without a tap); one of theirs counted as its Mega
+shows its Mega's icon. (28 Nov: the switch read *Mega* or *no Mega* in the same grey, so a tap meant to count Mega
+Golisopod took it away, and its Bug/Water self showed a KO its Bug/Steel Mega didn't allow.) One of theirs that
+could be more than one Mega (Charizard's X and Y, Raichu's, Garchomp's plain one and its Z) has a switch for each,
+its likeliest ticked: *☑ Y · Sun* and *☐ X* under its icon, *☑ Mega Y* and *☐ Mega X 2%* beside its moves (with how
+likely; on the one ticked too where it's counted only if it has its stone and mostly hasn't, *☑ Z 29%*). Tap another
+to count it as that one, for certain; tap the ticked one to count it as it is. Its hits, Speed and the panel's moves
+are then that Mega's own, not a blend of both: Mega Charizard X's Dragon Claw and Flare Blitz with no sun, or Mega
+Y's Heat Wave and Weather Ball in it. Once it evolves, the stone's line says which. The panel
 for one of theirs then has Speed against each of yours, and item (with icons), ability and moves.
 
 The header has a light/dark toggle (it starts from the system setting and remembers your choice) and
@@ -197,8 +335,9 @@ or Terrain Extender the setter is known to hold), shown between their Pokémon a
 item isn't known may hold it: their screen shows "2 or 5" turns left, and is kept up past its 5th turn until the
 game says it's over. Ended right then ("The opposing side's Light Screen wore off!"), it had no Light Clay;
 still up with no such line, it had, and that's shown (on 6 Oct a Sableye's Light Screen lasted 8 turns, and had
-been taken off after 5). Rain from a Drizzle the game shows is timed the same way (Damp Rock), and yours by your
-item. Weather or terrain set into itself (Pelipper back into its own rain) fails, and its timer carries on.
+been taken off after 5). Brick Break, Psychic Fangs and Raging Bull take the screens off the side they hit as
+they land, whether or not their "…wore off!" lines are read. Rain from a Drizzle the game shows is timed the same
+way (Damp Rock), and yours by your item. Weather or terrain set into itself (Pelipper back into its own rain) fails, and its timer carries on.
 Contrary turns stat changes round, and Simple doubles them, once the ability is known (a Mega Staraptor's is
 Contrary: its Close Combat raises its defences). Held by a binding move (Infestation, Fire Spin, Whirlpool, Sand
 Tomb, Wrap, Bind, Snap Trap): it's tagged with the move and the turns to come (4 or 5 in all, 7 with a Grip
@@ -215,7 +354,10 @@ from types, except where an ability or item of theirs not known yet could change
 Air Balloon): then its HP is left to be read. Intimidate and weather/terrain abilities once the game shows them
 (a Mega's own on evolving); Sitrus, Oran, Focus Sash and Air Balloon on your side; Life Orb recoil on yours;
 Knock Off, Thief and Fling taking items (a Mega Stone stays); HP paid for Substitute, Belly Drum, Steel Beam and
-the like; the user fainting from Explosion, Memento, Final Gambit or Healing Wish; Helping Hand from a partner;
+the like; the user fainting from Explosion, Memento, Final Gambit or Healing Wish; Helping Hand from a partner; Slow Start
+(half Attack and Speed for its first five turns on the field, counted from the turn it came in; six if it came in
+mid-turn); Unburden for one stay (its doubled Speed is gone once it has left the field); the targets a spread move
+has left (one foe left standing takes it at full power); Commander (below);
 end-of-turn Leftovers / burn / poison / sand / Grassy Terrain. A move that drains or recoils changes its user's
 HP by a share of damage only known in %: its HP shows `?` until it's read again (type it as the "before" to keep
 the next hit as evidence). Everything is undoable (`↶`), exactly.
@@ -245,13 +387,23 @@ What it reads (`src/screen/`), a few times a second, off the main thread:
 
 - **The message line**: the line that starts at its fixed margin, read once two readings agree (a line fading
   in over a moving scene never stands pixel-still), or, if it never settles, its likeliest reading as it goes.
-  Its text is white, but for critical hits: "A critical hit!" is written in yellow, the one coloured line.
+  The game swaps one line for the next with no gap between them, so a reading much like the line just read is
+  another line when it has words of its own and is read the same twice ("Your side's Reflect wore off!", then
+  "Your side's Light Screen wore off!": on 6 Dec the second was taken for the first, and Light Screen stayed up;
+  the same games lost "Dragonite's Speed rose!" after "…Defense fell!"), not when it's the same words garbled
+  ("U withdrew Metagrossl" for "USt withdrew Metagross!") or cut short, or the readings go back to the line.
+  A reading stands for the frames after it while their coarse print holds, for a third of a second at most: "The
+  opposing Dondozo flinched and couldn't move!" after "…Regieleki…" (5 Dec) changed that print less than the
+  scene behind does, and went unread. A line much like the last is read again until two readings agree, not
+  taken from one reading held. Its text is white, but for critical hits: "A critical hit!" is written in yellow, the one coloured line.
   Words read run together are taken apart where each part is a word the game's lines use ("Butit failed!",
   "…had its HPrestored.", "…hurt byits burn!", a trainer's name run into "withdrew"); a name never is. A line read
   before it was all written (no mark at its end) that stops in a move's name is that move, if it's the only one
   that starts so ("…used Moonbla": on 5 Oct, Moonblast's damage had gone to the Heat Wave before it).
 - **Pop-ups** ("Raichu's" over "Electric Surge"): two lines aligned to the owner's side, theirs prefixed
-  "The opposing" (both sides can have a Raichu).
+  "The opposing" (both sides can have a Raichu). One taking a move in as it lands (Flash Fire, Water Absorb,
+  Lightning Rod…) means the move had no effect on it, as Flash Fire's "…'s Fire-type moves rose!" does: on 3 Dec a
+  Heat Wave into a Flash Fire Heatran was logged as a hit, the Grassy Terrain heal caught rising taken for its HP after.
 - **HP boxes**: theirs in %, yours in HP (the digits left of the slash), read once the count stops, or what
   they last showed as they go; a grey box (fainted) is 0, a KO. Whose box it is: the name read in it, else
   where it's shown (theirs face you, so their first is on the right). HP comes only from here, never from text.
@@ -260,16 +412,45 @@ What it reads (`src/screen/`), a few times a second, off the main thread:
   number is read from just short of the slash (yours: "4 /202" was read as 47, the slash's start taken for a 7) and
   of the next box (theirs: "100% 1"). A box naming one of that side's Pokémon the log doesn't have out, and nothing
   like the one it has there, means its switch was read wrong or missed: it's logged as come in, where the box is.
+  Where the boxes are is found as one comes up: the shift (a few pixels either way) that puts its number in the
+  middle of its place, whole. The game's update of 2 Dec put theirs 24 lower (1080ths): their names went unread and
+  the foot of their numbers, "%" and all, was cut off ("19e", "750"), so only 19% of their numbers were read that
+  day (93% the day before) and a Whimsicott at 19% was taken as full; its battle's frames read again, 99%.
 - **Where the game's picture is** in the window, found again every few seconds but moved only when found in
   the same new place twice running (a dark scene, Draco Meteor's, can look like BlueStacks' own frame).
-- **The move-select screen** ("MOVE TIME"): the turn is over.
+- **The move-select screen** ("MOVE TIME"): the turn is over. The first of the field's timers it shows ("Grassy
+  Terrain 3/5", "Trick Room 4/5", "Reflect 7/8") puts the log's count of that one right: up if its line was missed, its
+  turns left, and what it was set for (8: Light Clay, a weather rock or Terrain Extender, shown as its setter's item, and
+  no more "n or n+3"). One side's (Reflect, Tailwind) only where just one side has it.
 - **Team preview**, both its screens (choosing, then standing by): their six have no names on screen, only an
-  icon (a small 3D render), its types and its gender. The types are read by their symbols' colours (Scarlet and
-  Violet's palette, which the game's symbols match to within a few levels), and the icon by its colours, which
-  stay the same whatever the pose (the game's renders aren't posed as Showdown's are): each slot's colours, over
-  a few frames so the lasers sweeping across are gone, against every species' normal and shiny renders
-  (`src/data/icons.gen.json`, from `npm run data:icons`). Types, gender and colours add up to a fit, and the
-  ladder's usage breaks near ties; all 24 slots of the recordings came out right, the shinies too. Yours are
+  icon (a small 3D render), its types and its gender. The types are read by their symbols' colours, as measured in
+  the game (until 7 Dec Scarlet and Violet's palette, whose Fighting is 72 levels off the game's: a point and more
+  against every Fighting type's own symbol), and the icon by its colours, which stay much the same whatever the pose
+  (the game's renders aren't posed as Showdown's are): each slot's colours, over a few frames so the lasers sweeping
+  across are gone, against every species' normal and shiny renders (`src/data/icons.gen.json`, from
+  `npm run data:icons`). The game draws its own icons, though, paler and outlined, and Showdown's glossy renders only
+  come near them (7 Dec: a Regice read as Cryogonal, Showdown's Regice far bluer than the game's): the renders are
+  toned like the game's (less colourful, a little darker, a share of dark outline), and for the 98 species seen in
+  recorded games so far the table has the game's own looks of them too (`scripts/icons-game.json`), each taken as a
+  little farther off than it is (`GAME_HANDICAP`) so a species not seen yet can still be read. Over the 382 slots of
+  109 recorded team previews the game's text confirmed, each game read with the looks from the others: 380 right,
+  against 378 before; the two misses (Regice and a Greninja, both the first of their kind) close calls, no longer
+  taken as sure. And it learns as you play (`src/screen/learnt.ts`, kept in the browser, up to three looks a
+  species): the battle keeps their six's looks from the choosing screen, and each one the battle shows (sent out,
+  named in a line) adds its look to its species' game looks, if its type symbols and gender mark fit that species;
+  yours are learnt as soon as your names say which is which, from your icons while choosing (their violet panel left
+  out, a pixel more of the edge peeled: on 7 Dec yours came 0.08 to 0.11 from the same species' looks on their side,
+  where another species' nearest is 0.15 farther). A species taken for another the first time is read right the
+  next. Where Showdown has no render of its own, only its grey
+  placeholder (Floette-Eternal), the colours are the ones measured in the game, and a placeholder is never taken for a
+  render (6 Dec: Floette-Eternal was matched by the placeholder's grey and read as Alcremie; checked on 98 recorded
+  previews). Types, gender and colours add up to a fit, and the
+  ladder's usage breaks near ties; all 24 slots of the recordings came out right, the shinies too. One team
+  preview's readings count together, each screen's averaged, standing by's a quarter as much as choosing's: there
+  the panels let the stage show through, its flames behind the bottom ones (2 Dec: a Charizard read right while
+  choosing became a shiny Talonflame standing by, the last reading taken, until it was sent out). A Pokémon new in
+  the regulation, which no usage data has yet, counts as a middling one, not one never used (Dondozo, at a tie with
+  Inteleon on looks, was taken for it). Yours are
   read by name (choosing) and by their numbers once picked (standing by), and the header says Doubles or
   Singles. Standing by shows no names, so which of your team each number is comes from the names read while
   choosing, else from that screen's own type symbols and gender marks, matched to your saved teams' six (the best
@@ -280,11 +461,34 @@ What it reads (`src/screen/`), a few times a second, off the main thread:
   (types and gender) and only one was picked, nothing's taken as brought, and one that comes out counts as brought
   whatever was read. Should a species be read wrong, the battle's text (or an HP box's name) puts it right: one of theirs it
   names that isn't among the six takes the place of one not seen yet (one read as possibly it, else one of its
-  types). Names are compared as the game writes them: "Floette" is Floette-Eternal, "Arcanine" Arcanine-Hisui (on
+  types), one whose type symbols and gender mark fit it where those were kept, as the forme they fit ("Rotom" for a
+  Rotom-Wash, "Basculegion" by its gender). A name read in an HP box that fits none of them is taken for a misread:
+  on 2 Dec, the day game 1.3 moved the boxes, a Heatran's box read as "Torkoal" put a Torkoal in place of their
+  Greninja. Names are compared as the game writes them: "Floette" is Floette-Eternal, "Arcanine" Arcanine-Hisui (on
   5 Oct a Floette-Eternal read as Alcremie was never put right, and its HP went to the Gholdengo beside it). A
   standing-by screen is only taken for one when each of their six is a panel of its own, with the stadium between
   them, and yours aren't crimson: the info screen on a Pokémon in battle is one crimson panel across all that, and
   once opened a battle against six it made up; and one never seen choosing, mid-battle, is never taken for it.
+- **A team's details** (*View details* as one is chosen; `src/screen/details.ts`, `src/data/teamFromGame.ts`):
+  its two tabs, *Moves & More* (each one's ability, item and moves) and *Stats* (each stat's number and Stat
+  Points, and the nature's arrows). The screen is told by its tab pill's lime half, as wide as it should be,
+  over six violet cards (a Pokémon's summary in battle has a narrower pill and no cards), and the cards are
+  measured where they show: the picture's size as found from the window can be a percent or two off, which puts
+  the last card's text 20 pixels off its place. Which Pokémon each card is comes from what it shows besides its
+  name, which can be a nickname in any alphabet: its type symbols, gender mark, ability, Mega Stone, and its
+  stats, which few species give with any nature and Stat Points (at level 50, HP is its base + 75 + its points,
+  the others (base + 20 + points) × 0.9, 1 or 1.1). The numbers say the nature and the Stat Points (one misread
+  is set from the number it gives; a number no Stat Points give, a 1 missed, is taken as misread and the Stat
+  Points beside it stand); a number read unsurely is read again from a wider crop of its box (a 1 can go unseen
+  cut close: 121 read as 21). Moves, abilities and items are matched to their names. Two tabs read one after the
+  other are one team's when its name is the same pixels (one in another alphabet reads differently each time;
+  "Rain" and "Rain 2" read alike) over the same six marks, and a tab read again shows what it did (a team changed
+  but not renamed, the same six, is another version: one's moves aren't kept with another's Stat Points). Every
+  reading is offered, whatever its name, to save as a new team (never over a saved one: an older version is
+  yours to delete); else *Check* opens it on the Teams page, as a new team, with what to check, where *New team
+  from the game* does the same.
+  On 3 Dec a whole team read right from both tabs, nicknames in other alphabets and all: every species,
+  ability, item, move, nature and Stat Point.
 
 Text is read by PaddleOCR's PP-OCRv5 English recogniser (Apache 2.0, about 8 MB) on the device, with ONNX
 Runtime's WebAssembly (one thread), fetched the first time a capture starts; `npm run dev` and `npm run phone`
@@ -337,7 +541,8 @@ HP, theirs in %), in the order the game shows them:
   ("The opposing Staraptor's Defense and Sp. Def rose!" after its Close Combat) replaces it, and shows its
   ability (on 6 Oct, a Mega Staraptor's defences had been left at +0, and a Fake Out into it came out
   impossible). What nothing logged explains (Moxie, Speed Boost, a seed) goes onto the board, after
-  the move. "Milotic copied Baxcalibur's stat changes!" (Psych Up, either side's, never called "the opposing")
+  the move. A seed going off (the stat its terrain raises, up one) is used up then, so the damage calc doesn't
+  count it again on top (28 Nov: a Gliscor taken at +2 Sp. Def made a Weather Ball and the KO after it impossible). "Milotic copied Baxcalibur's stat changes!" (Psych Up, either side's, never called "the opposing")
   gives it the other's stages; "All stat changes on … were inverted!" (Topsy-Turvy) turns its own round.
 - **What a Pokémon is**: its types as the game says they changed ("…transformed into the Ice type!" from
   Protean, Libero or Soak; "Ghost type was added to …!"; "…became the same type as …!"; "…burned itself out!",
@@ -387,6 +592,16 @@ HP, theirs in %), in the order the game shows them:
   undone take what was read about them with them: a turn undone and read again isn't split by the
   "…flinched" read the first time.
 - Trainer names ("…went back to Roman!", "…is reacting to Roman's Omni Ring!") are read past.
+- **From the 3–5 Dec games** (reviewed 6 Dec): "…cannot use Fake Out!" after its "used" line (Armor Tail, Queenly
+  Majesty) is that move stopped, not a turn of its own (it had run the turn count two ahead, and Trick Room ended two
+  turns early by it); a name spelled out exactly is that one, though another of the team sounds alike (Hatterene,
+  Heatran); a stat and its change run together ("…'s Sp. Atkfell!") are taken apart; one of yours using a move its
+  saved set lacks is logged all the same, with a note to update the set (its hits had gone unread). Commander's
+  pop-up, or "…was swallowed by Dondozo…", makes the Dondozo's rise +2 to all five stats whatever was read (its long
+  line is read cut off after "rose"), and puts the Tatsugiri inside it: out of the turn order, the board and a move's
+  targets till the Dondozo faints. "…couldn't fully protect itself and got hurt!" (Mega Excadrill's Piercing Drill) is a
+  hit through the Protect: its HP is kept, but it's no evidence, as the calc doesn't know how much gets through. An
+  Emergency Exit or Wimp Out pop-up leaves its place to the one sent out next.
 
 ## Your data
 
@@ -426,8 +641,15 @@ change so the screen never waits.
   what the in-game data can't say at all, because its shares aren't the ladder's (teams cost nothing to
   build there, so players experiment far more). That's how a Mega forme's moves and spreads differ from
   its species' (the in-game lists pool them: a Mega X and a Mega Y fight differently), the share each
-  teammate rank stands for, and species the in-game data doesn't list.
-- Formes follow the Mega Stones held (Charizardite Y 94% → Mega Y 94%), whatever the teammates. The
+  teammate rank stands for, and species the in-game data doesn't list. A forme under half its species
+  (Mega Charizard X, 1.3% of Charizard on 5 Dec; Mega Raichu X, 18%) has Showdown's moves as its own, as far
+  as the in-game shares allow: no more of a move than all of its species' uses of it, no less than the rest
+  of its species can't account for (most Alakazam use Expanding Force, so a non-Mega one does too). Where
+  the in-game top 10 hardly shows its spreads (Mega Charizard X's physical ones), its spreads and alignments
+  are Showdown's too.
+- Formes follow the Mega Stones held (Charizardite Y 94% → Mega Y 94%), whatever the teammates, and only
+  a species' own: another's is just an item (on 5 Dec, 0.1% of Conkeldurr held a Charizardite Y, and taken
+  for the Mega it makes, Conkeldurr's punches had replaced Mega Charizard Y's moves, Heat Wave gone). The
   in-game data lists alignments and spreads apart; each spread takes the alignments that make sense for it
   (no Jolly with nothing in Speed), balanced so that over all the spreads each alignment keeps its in-game
   share (Sneasler: 54% Jolly, so the Jollies are its 32-Speed spreads, not spread over all of them alike).
@@ -444,6 +666,9 @@ change so the screen never waits.
   only their ranks; each rank's share is estimated from Showdown's stats). With a setter on the team a
   seed is as likely as among the teams that have one; without, next to never. Sneasler's Psychic Seed
   is 27% overall, 67% beside an Indeedee-F and about 1.5% with no Psychic Terrain setter.
+- Tatsugiri's Commander follows Dondozo the same way: it does nothing without one to go into. Its in-game share
+  mixes teams with and without one (44.7% of Droopy Tatsugiri on M-D's first day, 69–89% by forme since):
+  with a Dondozo in their six it's about 95%, without one about 2%.
 
 **Observations** (`src/engine/likelihood.ts`) are exact:
 
@@ -461,16 +686,51 @@ mechanic we don't model) it is **set aside and flagged in red** rather than wipi
 
 ## Data
 
+**Regulation M-D** (2 Dec 2026 – 3 Mar 2027) came after @smogon/calc 0.12, whose Champions data the app builds on, so
+`src/data/dex.ts` adds what it brings (`REG_MD`): its 23 Pokémon (Porygon-Z, Grumpig, Flygon, Zangoose, Seviper,
+Kecleon, the Regis, Latias and Latios, Heatran, Cryogonal, Cobalion, Terrakion, Virizion, Dondozo, Tatsugiri's three
+formes, Flamigo, Grafaiai), its four Megas (Heatran, Latios, Latias, Tatsugiri), the items it allows again (Choice
+Band and Specs, Assault Vest, Weakness Policy, Flame and Toxic Orb, Mirror Herb, Adrenaline Orb) and the moves only its
+Pokémon learn in Scarlet and Violet (Luster Purge, Mist Ball, Magma Storm, Crush Grip, Thunder Cage, Dragon Energy,
+Order Up, Doodle, Conversion and Conversion 2; the 43 others they learn there that Champions hadn't, Tera Blast, Swift
+and the like, it left out for every Pokémon, so they're left out here too): all from the calc's
+own Scarlet and Violet data, which has the Megas' stats, with their abilities as Showdown has them (Mega Heatran's
+Water Compaction, Mega Tatsugiri's new Special Order, +1 Sp. Atk as it comes in or evolves, counted when it's counted
+as evolving). Two older Megas have their regular forme's ability in the calc's data, where the game's Battle Data
+gives all of each another: Mega Skarmory's is Stalwart (not Keen Eye), Mega Hawlucha's No Guard (not Limber); they're
+put right in `src/data/dex.ts` (`MEGA_ABILITY_FIXES`), and a test checks every Mega against the in-game data. Before, the in-game data's shares of anything unknown were dropped. The season's first in-game data (M9,
+3 Dec) names nothing else unknown but Greninja-Bond (Battle Bond, an ability the app hadn't had either): ranked above
+Greninja, and in Showdown's list only later. Team preview shows it as Greninja, so it's one of Greninja's formes there
+(`SHOWN_AS` in `src/data/fuse.ts`), each listing weighted by its usage, their Megas as one. The calc's Champions damage rules
+leave out what wasn't in the game when they were written, so `src/engine/calc.ts` counts it as its Scarlet and Violet
+rules do: Choice Band and Specs, Assault Vest, Transistor, Dragon's Maw and Toxic Boost (a Band boosts Foul Play too,
+which hits with the target's Attack), and Crush Grip's power by its target's HP left and Dragon Energy's by its user's
+(they'd be 0 and 150). The 1.3 patch that came with it changed accuracies, which the app doesn't use, and
+let Flash Fire's boost stay through Mega Evolution: a Heatran that took a Fire move keeps it as Mega Heatran, whose own
+ability is Water Compaction, and that's counted. Team preview's icons have the
+25 new regular formes (`npm run data:icons`, 50 renders, about 1 MB), and the legal abilities and item icons are in
+their tables. The in-game Battle Data moves to M-D on its own once the site publishes its season. Commander is
+modelled from what the game shows (see the reader's lines). The leads table comes from
+M-D's replays (4–6 Dec). Still to come: Showdown's M-D usage (`npm run data`, in early January); drop `REG_MD` once a
+calc release has it.
+
 - `public/data/formats.json`, `structure-*.json`: from `npm run data` (Smogon stats, latest month).
   Showdown publishes the previous month's stats in early month, so the Reg M-C structure arrives in
   October; until then it's Reg M-B's.
 - `src/data/icons.gen.json`: from `npm run data:icons`, each species' colours (normal and shiny) as team preview
   shows it, from Showdown's 3D renders (fetched once into `.cache/icons*`, about 13 MB).
 - `src/data/moves.gen.json`, `abilities.gen.json`: from `@pkmn/dex` and `@smogon/calc` (`npm run data:tables`),
-  including each move's priority: the calc keeps only positive ones, and turn order needs Trick Room's −7.
-  Where the calc's Champions move differs from its Scarlet and Violet one, Champions' goes: Make It Rain lowers
+  including each move's priority: the calc keeps only positive ones, and turn order needs Trick Room's −7. Of
+  Champions' moves, the accuracy where it's under 100, the attacks that never miss, and the two-turn ones (what the
+  Trick Room counter needs of a hit that has to land that turn). Where the calc's Champions move differs from its Scarlet and Violet one, Champions' goes: Make It Rain lowers
   Sp. Atk by 2, Freeze-Dry can't freeze, Double Shock is a punch and Dragon Cheer a sound move. `npm run
-  data:moves` rebuilds just the move table, from the installed packages (nothing downloaded).
+  data:moves` rebuilds just the move table and `learns.gen.json`, from the installed packages, the Showdown
+  structure in `public/data` and Showdown's Champions learnsets (fetched once, below).
+- `src/data/learns.gen.json`: which Champions species can learn Trick Room, for *Watch for*'s *can learn it*:
+  Showdown's own Champions learnsets (its `data/mods/champions/learnsets.ts`, which no package has; fetched once
+  into `.cache/showdown-champions`, 378 KB, and read as data, not run), `@pkmn/dex`'s in any generation for the four
+  species it doesn't list, plus each species' moves on the Showdown ladder. A forme with its base species' list
+  isn't listed.
 - `@smogon/calc` 0.12's Champions data has 86 moves with no category. The 75 status moves among them are
   unaffected, but the 11 attacking ones have no type either, so the calc dealt 0 with them. Of those only
   Metal Claw is learnable in Champions (the other ten, Anchor Shot and the like, are in the calc's list
@@ -492,16 +752,17 @@ mechanic we don't model) it is **set aside and flagged in red** rather than wipi
   back at half its HP; Charge doubles its user's next Electric move. These came out of going through every move a Pokémon in Champions can learn (9 Nov), by
   ladder use: what Showdown's data says is unusual about it, and whether the calc or the app has it.
 - `public/data/leads-doubles.json`: from `npm run data:leads` (scripts/build-leads.mjs), the newest 3,000 public
-  replays of Showdown's Champions VGC ladders (Reg M-C, best of one and best of three), fetched once into
-  `.cache/replays` (about 25 MB, one request at a time). Each player's team counts once, however many games it
-  played: a few players play many of the games (8 of the 2,071 were one side in eight), and their habits don't
-  carry over to the next player. The build checks the model on players held out (five folds by player), picks the
+  replays of Showdown's Champions VGC ladders (Reg M-D, best of one and best of three: 4–6 Dec 2026), fetched once
+  into `.cache/replays` (about 25 MB, one request at a time). Each player's team counts once, however many games it
+  played: a few players play many of the games (of the 1,693, four were one side in over 140 each, one in 331), and
+  their habits don't carry over to the next player. The build checks the model on players held out (five folds by player), picks the
   shrinkage that predicted them best, and prints how each setting did; the table carries that check, which the panel
   quotes. A Mega coming back in under its Mega name counts as the one in the six; formes no different in battle
   (Vivillon's patterns, Maushold-Four) count as their regular one, and Meowstic-F stays apart from Meowstic. The
-  order of their six isn't used, though on Showdown it gives leads away (the first two led 11% of the time against
+  order of their six isn't used, though on Showdown it gives leads away (the first two led 10% of the time against
   7%, as teams are listed leads first): the game's order may not do the same.
-- Official ladder data: live, not stored in this repo (through `/official/` on Cloudflare Pages).
+- Official ladder data: live, not stored in this repo (through `/official/` on Cloudflare Pages; locally, the
+  copy kept in `.cache/official/`).
 
 ## Known limitations
 

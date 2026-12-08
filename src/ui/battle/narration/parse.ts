@@ -11,7 +11,7 @@ import {moveFx} from '../../../engine/moves';
 import type {MonSummary} from '../../../engine/worker';
 import type {Battle, Boosts, MonRef, SideID, Status} from '../../../engine/types';
 import {spokenName} from '../names';
-import {fieldAt, statAt, type FieldNews, type SideNews} from './messages';
+import {fieldAt, STAT_LINE_WORDS, statAt, type FieldNews, type FieldTimer, type SideNews} from './messages';
 import {COMMON_WORDS, matchAt, norm, numberAt, similarity, squash, type Match, type MatchOptions, type Named} from './text';
 
 export type NarrationEvent =
@@ -26,6 +26,10 @@ export type NarrationEvent =
   | {kind: 'effective'; mon: MonRef}
   /** It wasn't hit: "…avoided the attack!", "…'s attack missed!", or `shield`: "…protected itself!". */
   | {kind: 'miss'; mon?: MonRef; shield?: boolean}
+  /** "…couldn't fully protect itself and got hurt!": hit through its Protect (Piercing Drill). */
+  | {kind: 'pierced'; mon?: MonRef}
+  /** A field timer the move-select screen shows (not from a line). */
+  | {kind: 'timer'; timer: FieldTimer}
   | {kind: 'immune'; mon?: MonRef}
   /** "But it failed!" */
   | {kind: 'fail'}
@@ -34,8 +38,12 @@ export type NarrationEvent =
   /** Fickle Beam: "…is going all out for this attack!", at double power. */
   | {kind: 'allOut'; mon?: MonRef}
   | {kind: 'status'; mon?: MonRef; status: Status}
-  /** Its turn came and it couldn't move: flinched, fully paralyzed, fast asleep, frozen, recharging… */
-  | {kind: 'cant'; mon?: MonRef; status?: Status; flinch?: boolean}
+  /**
+   * Its turn came and it couldn't move: flinched, fully paralyzed, fast asleep, frozen, recharging… `blocked`: "…cannot
+   * use Fake Out!", the game's line for a move stopped by the target side's Armor Tail, Dazzling or Queenly Majesty,
+   * after its own "used" line (Taunt's, Gravity's, Imprison's "can't use" come instead of one).
+   */
+  | {kind: 'cant'; mon?: MonRef; status?: Status; flinch?: boolean; blocked?: boolean}
   /** Its status ended: "…woke up!", "…'s Lum Berry cured its paralysis!". */
   | {kind: 'cure'; mon?: MonRef}
   /** "…'s Attack rose sharply!": how far each stat went. `limit`: "…won't go any higher!", so it's at ±6. */
@@ -128,7 +136,7 @@ type Phrase = 'crit' | 'faint' | 'miss' | 'missAfter' | 'shield' | 'immune' | 'i
   | 'substitute' | 'blewAway' | 'quickDraw' | 'maxAttack' | 'unaffected' | 'unaffectedBy' | 'targetsItem' | 'skip' | 'skipMove'
   | 'skipCount' | 'copied' | 'offer' | 'postponed' | 'followed' | 'transformedInto' | 'typeAdded' | 'sameType' | 'burnedOut'
   | 'noElectricity' | 'typeBack' | 'inverted' | 'oddChange' | 'oddBoth' | 'swapItems' | 'allOut' | 'revived' | 'places' | 'trapped'
-  | 'freed' | 'acquired' | 'suppressed' | 'stageSwap';
+  | 'freed' | 'acquired' | 'suppressed' | 'stageSwap' | 'commander' | 'pierced';
 
 /**
  * Pokémon Champions' battle lines (its own English text: see messages.ts) after norm(), longest
@@ -143,6 +151,8 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['mostly ineffective', 'effective'],
   ['fainted', 'faint'], ['faints', 'faint'], ['knocked out', 'faint'], ['ko', 'faint'], ['k o', 'faint'],
   ['a one hit ko', 'skip'], ['one hit ko', 'skip'],
+  // Mega Excadrill's Piercing Drill: "…couldn't fully protect itself and got hurt!" (5 Dec), hit all the same.
+  ['couldnt fully protect itself', 'pierced'],
   ['protected itself', 'shield'], ['protected', 'shield'],
   // Hurt through its protection ("It broke through …'s protection!"): not a miss.
   ['couldnt fully protect itself', 'skip'], ['broke through', 'skip'],
@@ -151,6 +161,8 @@ const PHRASES: [string[], Phrase, string?][] = ([
   // "It doesn't affect the opposing Salamence…" names it after; "…is unaffected!" before.
   ['doesnt affect', 'immuneAfter'], ['does not affect', 'immuneAfter'], ['didnt affect', 'immuneAfter'],
   ['no effect', 'immune'], ['unaffected', 'immune'], ['immune', 'immune'],
+  // Flash Fire taking a Fire move in: "The power of the opposing Heatran's Fire-type moves rose!"
+  ['type moves rose', 'immune'],
   ['but it failed to affect', 'missAfter'], ['failed to affect', 'missAfter'],
   // It didn't take: "…cannot be poisoned!", "…is already asleep!", "…stays awake!"; "…is not affected by Spore thanks to its Safety Goggles!".
   ['cannot be poisoned', 'unaffected'], ['cannot be burned', 'unaffected'], ['cannot be paralyzed', 'unaffected'],
@@ -180,7 +192,7 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['is frozen solid', 'cant', 'frz'],
   ['flinched and couldnt move', 'cant', 'flinch'], ['flinched', 'cant', 'flinch'], ['must recharge', 'cant'], ['lost its focus and couldnt move', 'cant'],
   ['lost its focus', 'cant'], ['hurt itself in its confusion', 'cant'], ['immobilized by love', 'cant'], ['cant use', 'cant'],
-  ['cannot use', 'cant'], ['couldnt move', 'cant'], ['cant move', 'cant'], ['cannot move', 'cant'],
+  ['cannot use', 'cant', 'blocked'], ['couldnt move', 'cant'], ['cant move', 'cant'], ['cannot move', 'cant'],
   ['woke up', 'cure'], ['woke it up', 'cure'], ['snap fully awake', 'cure'], ['thawed out', 'cure'], ['defrosted it', 'cure'],
   ['was cured of', 'cure'], ['cured its', 'cure'], ['burn was cured', 'cure'], ['status returned to normal', 'cure'],
   // "…'s Matcha Gotcha melted the ice!": a frozen one's move thawing it.
@@ -223,6 +235,8 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['acquired', 'acquired'], ['ability became', 'acquired'], ['ability was suppressed', 'suppressed'],
   // Power Swap, Guard Swap: the stages swapped with the move's target.
   ['switched all changes to its', 'stageSwap'],
+  // Commander: "…Tatsugiri was swallowed by Dondozo and became Dondozo's commander!" (its pop-up said the same).
+  ['was swallowed by', 'commander'],
   // Swapped or split with the move's target, both changed, neither named: Skill Swap, Speed Swap, Power Split, Guard Split.
   ['swapped abilities with its target', 'oddBoth', 'ability'],
   ['switched speed with its target', 'oddBoth'], ['shared its power with the target', 'oddBoth'],
@@ -367,7 +381,9 @@ const GIVEN_ABILITIES: Named<string>[] = [{key: squash('Simple'), value: 'Simple
 
 /** The words the game's lines are made of (the phrases', and common ones). */
 let lineWords: ReadonlySet<string> | undefined;
-const isLineWord = (w: string) => (lineWords ??= new Set([...PHRASES.flatMap(([p]) => p), ...HAZARDS.flatMap(([p]) => p), ...COMMON_WORDS])).has(w);
+const isLineWord = (w: string) => (lineWords ??= new Set([
+  ...PHRASES.flatMap(([p]) => p), ...HAZARDS.flatMap(([p]) => p), ...STAT_LINE_WORDS, ...COMMON_WORDS,
+])).has(w);
 /** Words that follow a name, run into it by the reader: a trainer's ("tenkiwithdrew Whimsicott!"). */
 const AFTER_A_NAME = ['withdrew', 'used', 'fainted'];
 
@@ -505,18 +521,29 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
     const fits = cands.filter(c => c.key.startsWith(start) && c.key !== start);
     return fits.length === 1 ? {value: fits[0].value, len: words.length - i, score: 0.75} : null;
   };
-  const moveAt = (i: number, ref: MonRef) => {
-    if (ref.side === 'me') {
-      const own = (env.battle.myTeam[ref.slot]?.moves ?? []).map(m => ({key: squash(m), value: m}));
-      return matchAt(words, i, own, 0.66, 0.06) ?? cutShort(i, own);
-    }
-    const likely = (env.mons?.[ref.slot]?.moves ?? []).filter(m => m.p > 0).map(m => ({key: squash(m.name), value: m.name}));
-    return matchAt(words, i, likely, 0.7, 0.06) ?? matchAt(words, i, every(env.gen, 'moves'), 0.84, 0.03)
-      ?? cutShort(i, likely) ?? cutShort(i, every(env.gen, 'moves'));
-  };
   /** The words at `at` spell the name matched (not just sound like it: "has" and Haze). */
   const spelled = (at: number, m: Match<string>) => similarity(squash(words.slice(at, at + m.len).join('')), squash(m.value)) >= 0.95;
-  const abilityAt = (i: number, ref: MonRef) => {
+  /**
+   * A move spelled out in full beats a likely one it starts with: "Psychic Noise", not Psychic and a stray "Noise" (7 Dec:
+   * a Farigiraf's Psychic Noise, not on its usual sets, was logged as Psychic twice), as with items (Garchompite Z).
+   */
+  const whole = (i: number, likely: Match<string> | null) => {
+    if (!likely) return null;
+    const any = matchAt(words, i, every(env.gen, 'moves'), 0.84, 0.03);
+    return any && any.len > likely.len && spelled(i, any) ? any : likely;
+  };
+  const moveAt = (i: number, ref: MonRef) => {
+    if (ref.side === 'me') {
+      // Yours: your set's; else any, read near enough (as theirs are), for one your saved set lacks (5 Dec: a
+      // Regieleki's Volt Switch, a Golisopod's Iron Head went unread, and so did the hits they made).
+      const own = (env.battle.myTeam[ref.slot]?.moves ?? []).map(m => ({key: squash(m), value: m}));
+      return whole(i, matchAt(words, i, own, 0.66, 0.06)) ?? cutShort(i, own) ?? matchAt(words, i, every(env.gen, 'moves'), 0.84, 0.03);
+    }
+    const likely = (env.mons?.[ref.slot]?.moves ?? []).filter(m => m.p > 0).map(m => ({key: squash(m.name), value: m.name}));
+    return whole(i, matchAt(words, i, likely, 0.7, 0.06)) ?? matchAt(words, i, every(env.gen, 'moves'), 0.84, 0.03)
+      ?? cutShort(i, likely) ?? cutShort(i, every(env.gen, 'moves'));
+  };
+  const abilityAt =(i: number, ref: MonRef) => {
     const m = ref.side === 'opp' ? env.mons?.[ref.slot] : undefined;
     const own = ref.side === 'me' ? [env.battle.myTeam[ref.slot]?.ability] : [
       ...(m?.abilities ?? []).filter(a => a.p > 0).map(a => a.name), ...Object.values(m?.megaAbilityOf ?? {}),
@@ -668,7 +695,9 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           break;
         }
         case 'cant':
-          out.push(ph.extra === 'flinch' ? {kind: 'cant', mon: last, flinch: true} : {kind: 'cant', mon: last, status: ph.extra as Status | undefined});
+          out.push(ph.extra === 'flinch' ? {kind: 'cant', mon: last, flinch: true}
+            : ph.extra === 'blocked' ? {kind: 'cant', mon: last, blocked: true}
+            : {kind: 'cant', mon: last, status: ph.extra as Status | undefined});
           break;
         case 'cure':
           // "The opposing Sinistcha's Matcha Gotcha melted the ice!": Sinistcha's, whatever its move's name sounds like.
@@ -769,6 +798,14 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           }
           break;
         }
+        case 'commander':
+          if (last) out.push({kind: 'ability', mon: last, ability: 'Commander'});
+          i = words.length;
+          break;
+        case 'pierced':
+          out.push({kind: 'pierced', mon: last});
+          i = words.length;
+          break;
         case 'maxAttack':
           // Anger Point: "…maxed its Attack!"
           if (last) out.push({kind: 'stat', mon: last, boosts: {atk: 1}, limit: true});
