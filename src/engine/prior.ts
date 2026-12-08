@@ -78,6 +78,8 @@ export interface SpaceExtras {
 }
 
 const TAIL_SAMPLES = 96;
+/** No tail spread weighs more than this many times its even share of the tail, nor less than its inverse. */
+const TAIL_CLIP = 8;
 const GENERIC_MASS = 0.02;
 /** A published spread's own share, where the data's spreads haven't it: next to none (the published sets' lean gives it weight). */
 const PUBLISHED_MASS = 1e-4;
@@ -284,6 +286,42 @@ function sampleTail(gen: Gen, sd: SpeciesStats, seed: string, count: number): Sp
   return out;
 }
 
+/**
+ * Weights for the sampled tail, so that over all of it each stat keeps the in-game shares it was drawn from. Drawn stat by
+ * stat, a spread over the budget is thrown away, and those are mostly the invested ones: a Dondozo with its HP and Defense
+ * maxed has no room left for Speed. Unweighted, its tail had a third fewer fast spreads than its shares (9 Dec), and with
+ * the points left over going to HP first, often more HP. Raked (iterative proportional fitting) over six bands of each stat.
+ */
+function tailWeights(gen: Gen, sd: SpeciesStats, tail: Spread[]): number[] {
+  const n = tail.length;
+  if (!n) return [];
+  if (sd.statMarginals.length !== 6) return tail.map(() => 1 / n);
+  const cap = evCap(gen);
+  const band = (v: number) => (v >= cap ? 5 : v >= 0.75 * cap ? 4 : v >= 0.5 * cap ? 3 : v >= 0.25 * cap ? 2 : v >= cap / 16 ? 1 : 0);
+  const targets = sd.statMarginals.map(m => {
+    const t = [0, 0, 0, 0, 0, 0];
+    for (const [v, p] of m) t[band(Math.min(cap, v))] += p;
+    const total = t.reduce((a, b) => a + b, 0) || 1;
+    return t.map(x => x / total);
+  });
+  let w = tail.map(() => 1 / n);
+  for (let iter = 0; iter < 30; iter++) {
+    for (let i = 0; i < 6; i++) {
+      const has = [0, 0, 0, 0, 0, 0];
+      tail.forEach((s, k) => (has[band(s.evs[i])] += w[k]));
+      // A band no sample is in can't have its share: the others keep theirs, in proportion.
+      const reached = targets[i].reduce((a, t, b) => a + (has[b] > 0 ? t : 0), 0) || 1;
+      w = w.map((x, k) => {
+        const b = band(tail[k].evs[i]);
+        return Math.min(TAIL_CLIP / n, Math.max(1 / (TAIL_CLIP * n), (x * targets[i][b]) / reached / has[b]));
+      });
+      const total = w.reduce((a, b) => a + b, 0);
+      w = w.map(x => x / total);
+    }
+  }
+  return w;
+}
+
 function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string, published: Spread[] = []) {
   const spreads: Spread[] = [];
   const probs: number[] = [];
@@ -315,7 +353,8 @@ function buildSpreads(gen: Gen, sd: SpeciesStats | undefined, seed: string, publ
   const headMass = 1 - tailMass - GENERIC_MASS;
   for (const [nature, evs, p] of sd.spreads) add({nature, evs}, (p / covered) * headMass, 'head');
   const tail = sampleTail(gen, sd, seed, TAIL_SAMPLES);
-  for (const s of tail) add(s, tailMass / tail.length, 'tail');
+  const tailW = tailWeights(gen, sd, tail);
+  tail.forEach((s, k) => add(s, tailMass * tailW[k], 'tail'));
   for (const s of generic) add(s, GENERIC_MASS / generic.length, 'generic');
   for (const s of published) add(s, PUBLISHED_MASS, 'published');
   return {spreads, probs, kinds};
