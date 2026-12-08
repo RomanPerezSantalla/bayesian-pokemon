@@ -31,10 +31,13 @@ export interface BattleInfo {
   entries: number;
   created: number;
   updated: number;
+  /** Their six from team preview (as many as were known), to find the battles met before (since 8 Dec). */
+  six?: string[];
 }
 
 export const battleInfo = (b: Battle | PackedBattle): BattleInfo => ({
   id: b.id, label: b.label, formatId: b.formatId, turn: b.turn, entries: b.events.length, created: b.created, updated: b.updated,
+  six: b.oppPreview,
 });
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

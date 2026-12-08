@@ -8,11 +8,11 @@
  * builds are never assigned zero probability.
  */
 import {
-  alignmentFit, computeStats, evBudget, evCap, isStatusMove, species as dexSpecies, toID, usesStatPoints, type Gen,
+  alignmentFit, computeStats, evBudget, evCap, isStatusMove, natureMods, species as dexSpecies, toID, usesStatPoints, type Gen,
 } from '../data/dex';
-import type {FormatData, SpeciesStats} from '../data/format';
+import type {FormatData, SheetSpecies, SpeciesStats} from '../data/format';
 import LEGAL_ABILITIES from '../data/abilities.gen.json';
-import {buildMoveModel, fitToItems, type MoveModel} from './moveset';
+import {buildMoveModel, fitToItems, moveItemFactor, type MoveModel} from './moveset';
 import {hashString, mulberry32, sampleIndex} from './rng';
 
 export const OTHER_ITEM = '(other)';
@@ -38,6 +38,11 @@ export interface FormeSpace {
   abilityP: number[];
   spreads: Spread[];
   spreadP: number[];
+  /**
+   * P(spread, item), spreads × items, where they go together (a Choice Scarf with Speed; natures and items as the team
+   * sheets pair them): its sums are `spreadP` and `itemP`. None: independent.
+   */
+  joint?: Float64Array;
   /** 'head' from stats, 'tail' sampled from per-stat marginals, 'generic' template. */
   spreadKind: ('head' | 'tail' | 'generic')[];
   /** Per spread, stats of the battle forme. */
@@ -89,6 +94,98 @@ const SEED_MAX = 0.85;
 const SEEDS_MAX = 0.95;
 /** Abilities that do something only beside a certain teammate: Tatsugiri's Commander, with a Dondozo to go into. */
 const PARTNER_ABILITIES: Record<string, string> = {Commander: 'Dondozo'};
+/** The team sheets' say against "no pairing" (natures and moves as common with each item as without): this many sets. */
+const SHEET_PRIOR = 10;
+/** Most a nature or move is tilted toward or away from an item by the sheets. */
+const SHEET_TILT = 20;
+/** A move's tilt for an item is taken from at least this many sets with it. */
+const SHEET_MIN_ITEM = 10;
+
+/**
+ * How a spread goes with an item, beyond each being as common as the in-game data says (scaled out again: see
+ * pairJoint). Choice Scarf is for going first: on a spread with no Speed in it, it's as good as never there (a Scarf
+ * to Trick away on a Trick Room team aside: 1 in 200). With the team sheets, each item's natures: a Choice Scarf
+ * Garchomp is Adamant more often than Garchomp is.
+ */
+function pairing(gen: Gen, sheet: SheetSpecies | undefined, spread: Spread, item: string): number {
+  let w = 1;
+  if (item === 'Choice Scarf') {
+    const speed = Math.min(1, spread.evs[5] / (usesStatPoints(gen) ? 32 : 252) / 0.75);
+    w *= natureMods(gen, spread.nature)[1] === 'spe' ? 0.002 : 0.005 + 0.995 * speed ** 2;
+  }
+  const it = sheet?.items.find(([name]) => name === item);
+  const all = it && sheet!.natures.find(([n]) => n === spread.nature)?.[1];
+  if (it && all) {
+    const p = all / sheet!.n;
+    const given = ((it[2].find(([n]) => n === spread.nature)?.[1] ?? 0) + SHEET_PRIOR * p) / (it[1] + SHEET_PRIOR);
+    w *= Math.min(SHEET_TILT, Math.max(1 / SHEET_TILT, given / p));
+  }
+  return w;
+}
+
+/**
+ * P(spread, item): the in-game shares of each (its spreads, its items) kept exactly, paired as `pairing` says, by
+ * iterative proportional fitting. Row-major, spreads × items; none when nothing pairs (then they're independent).
+ */
+function pairJoint(gen: Gen, sheet: SheetSpecies | undefined, spreads: Spread[], spreadP: number[], items: string[], itemP: number[]) {
+  const S = spreads.length;
+  const I = items.length;
+  if (I < 2 || (!sheet && !items.includes('Choice Scarf'))) return undefined;
+  const J = new Float64Array(S * I);
+  let paired = false;
+  for (let s = 0; s < S; s++) {
+    for (let i = 0; i < I; i++) {
+      const w = pairing(gen, sheet, spreads[s], items[i]);
+      if (w !== 1) paired = true;
+      J[s * I + i] = spreadP[s] * itemP[i] * w;
+    }
+  }
+  if (!paired) return undefined;
+  // The spreads' shares needn't sum to 1 (nor did their product with the items'): the items' are taken to the same sum.
+  const total = spreadP.reduce((a, b) => a + b, 0);
+  const itemT = itemP.map(p => p * total);
+  for (let iter = 0; iter < 500; iter++) {
+    let off = 0;
+    for (let s = 0; s < S; s++) {
+      let r = 0;
+      for (let i = 0; i < I; i++) r += J[s * I + i];
+      if (r > 0) for (let i = 0; i < I; i++) J[s * I + i] *= spreadP[s] / r;
+    }
+    for (let i = 0; i < I; i++) {
+      let c = 0;
+      for (let s = 0; s < S; s++) c += J[s * I + i];
+      off = Math.max(off, Math.abs(c - itemT[i]));
+      if (c > 0) for (let s = 0; s < S; s++) J[s * I + i] *= itemT[i] / c;
+    }
+    if (off < 1e-9) break;
+  }
+  return J;
+}
+
+/**
+ * Per item the team sheets have enough of, how much more (or less) likely each move is with it than without: the odds
+ * of it on that item's sets against all of them, shrunk toward no difference. The rules of moveItemFactor (an Assault
+ * Vest has no status moves, a Choice item next to none) stand where they say anything; a move the sheets never have
+ * is left alone.
+ */
+function sheetMoveFactors(model: MoveModel, sheet: SheetSpecies, items: string[]): Map<string, Float64Array> {
+  const out = new Map<string, Float64Array>();
+  const all = new Map<string, number>(sheet.moves.map(([m, n]) => [toID(m), n]));
+  for (const [item, n, , moves] of sheet.items) {
+    if (n < SHEET_MIN_ITEM || !items.includes(item)) continue;
+    const got = new Map<string, number>(moves.map(([m, k]) => [toID(m), k]));
+    out.set(item, Float64Array.from(model.ids, (id, m) => {
+      const rule = moveItemFactor(item, id, model.status[m]);
+      const seen = all.get(id);
+      if (rule !== 1 || !seen) return rule;
+      const q = Math.min(seen / sheet.n, 0.98);
+      const qi = Math.min(((got.get(id) ?? 0) + SHEET_PRIOR * q) / (n + SHEET_PRIOR), 0.98);
+      return Math.min(SHEET_TILT, Math.max(1 / SHEET_TILT, (qi / (1 - qi)) / (q / (1 - q))));
+    }));
+  }
+  return out;
+}
+
 /** One of those with no such teammate on its team: this share of its usage. */
 const PARTNER_ALONE = 0.02;
 /** Most one gets even beside its teammate (a Storm Drain Tatsugiri beside a Dondozo isn't unheard of). */
@@ -316,7 +413,7 @@ export function buildMonSpace(
   teammates: string[],
   extras: SpaceExtras,
 ): MonSpace {
-  const key = JSON.stringify([fmt.id, fmt.sources.official?.date, fmt.sources.structure.month, preview, [...teammates].sort(), extras]);
+  const key = JSON.stringify([fmt.id, fmt.sources.official?.date, fmt.sources.structure.month, fmt.sources.sheets?.last, preview, [...teammates].sort(), extras]);
   const hit = spaceCache.get(key);
   if (hit) return hit;
 
@@ -364,7 +461,11 @@ export function buildMonSpace(
     const stats = spreads.map(s => computeStats(gen, dex.name, s.nature, s.evs, fmt.level));
     const preStats = preMega ? spreads.map(s => computeStats(gen, preMega, s.nature, s.evs, fmt.level)) : undefined;
 
+    const sheet = isMega ? undefined : fmt.sheets?.[dex.name];
+    const joint = pairJoint(gen, sheet, spreads, probs, items, itemP);
+
     const moves = buildMoveModel(sd?.moves ?? [], m => isStatusMove(gen, m), extras.moves);
+    if (sheet) moves.itemF = sheetMoveFactors(moves, sheet, items);
     fitToItems(moves, items, itemP);
 
     formes.push({
@@ -375,6 +476,7 @@ export function buildMonSpace(
       items, itemP,
       abilities, abilityP,
       spreads, spreadP: probs, spreadKind: kinds,
+      ...(joint ? {joint} : {}),
       stats, preStats,
       moves,
       tera: sd?.tera,
@@ -401,10 +503,11 @@ export function buildMonSpace(
   let h = 0;
   formes.forEach((f, fi) => {
     const lf = Math.log(f.prior);
+    const I = f.items.length;
     for (let s = 0; s < f.spreads.length; s++) {
       const ls = lf + Math.log(f.spreadP[s]);
-      for (let i = 0; i < f.items.length; i++) {
-        const li = ls + Math.log(f.itemP[i]);
+      for (let i = 0; i < I; i++) {
+        const li = f.joint ? lf + Math.log(f.joint[s * I + i]) : ls + Math.log(f.itemP[i]);
         for (let a = 0; a < f.abilities.length; a++) {
           space.f[h] = fi;
           space.s[h] = s;

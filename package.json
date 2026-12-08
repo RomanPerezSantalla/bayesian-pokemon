@@ -9,11 +9,13 @@
     "phone": "node scripts/phone.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:board": "vitest run -c scripts/check/vitest.config.mts --silent=false",
     "data": "node scripts/build-data.mjs",
     "data:tables": "node scripts/build-data.mjs --tables",
     "data:icons": "node scripts/build-icons.mjs",
     "data:moves": "node scripts/build-data.mjs --moves",
     "data:leads": "node scripts/build-leads.mjs",
+    "data:sheets": "node scripts/build-sheets.mjs",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/make-icons.mjs"
   },

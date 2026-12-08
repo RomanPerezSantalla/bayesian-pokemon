@@ -55,6 +55,28 @@ export const cloneSnapshot = (s: Snapshot): Snapshot => structuredClone(s);
  * Yours brought to this battle, as far as it's known: the team preview's picks (all six if unset), and any that has been
  * on the field whatever those said (a misread pick); once `bring` of them have been, just those.
  */
+/** A six as a key: the same six in any order. */
+export const sixKey = (six: readonly string[]) => [...six].sort().join('|');
+
+/** At most this many battles met before count (the newest). */
+export const MET_BEFORE_MAX = 3;
+
+/**
+ * The battles before this one against the same six (all six known, in any order; the same format), with something
+ * logged: newest first. Their sets then are likely their sets now (computeBeliefs' `past`).
+ */
+export function metBefore<T extends {id: string; created: number; formatId: string}>(
+  battle: Battle, others: readonly T[], sixOf: (t: T) => readonly string[] | undefined, logged: (t: T) => boolean,
+): T[] {
+  const six = battle.oppPreview;
+  if (six.length !== 6 || six.some(x => !x)) return [];
+  const key = sixKey(six);
+  return others
+    .filter(o => o.id !== battle.id && o.formatId === battle.formatId && o.created < battle.created && logged(o) && sixKey(sixOf(o) ?? []) === key)
+    .sort((a, b) => b.created - a.created)
+    .slice(0, MET_BEFORE_MAX);
+}
+
 export function myPoolOf(battle: Battle, bring = 6): number[] {
   const seen = new Set<number>();
   for (const e of battle.events) if (e.kind === 'switch' && e.side === 'me' && e.slotIn !== null) seen.add(e.slotIn);

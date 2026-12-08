@@ -833,6 +833,14 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           // "…is reacting to Roman's Omni Ring!": the trainer's name isn't a Pokémon.
           const k = words.slice(i, i + 6).findIndex(w => MEGA_GEAR.has(w));
           i = Math.min(words.length, k >= 0 ? i + k + 1 : i + 2);
+          // A Mega Stone reacting is the Mega Evolution, whatever the reading makes of the line after it ("…has Mega
+          // Evolved into…"; 7 Dec: missed once, and that Mega's stats then went unlogged all game). Its letter says
+          // which Mega (Charizardite Y, Garchompite Z).
+          const prev = out[out.length - 1];
+          if (prev?.kind === 'item' && prev.mon && env.gen.items.get(toID(prev.item))?.megaStone) {
+            const letter = /\s([XYZ])$/.exec(prev.item)?.[1];
+            out.push({kind: 'mega', mon: prev.mon, ...(letter ? {suffix: letter} : {})});
+          }
           break;
         }
         case 'dragged':

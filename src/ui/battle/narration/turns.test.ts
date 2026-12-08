@@ -1226,6 +1226,20 @@ describe('Mega Evolution, theirs (5 Oct)', () => {
   });
 });
 
+describe('Mega Evolution read from its stone alone (7 Dec)', () => {
+  it('a Mega Stone reacting is the Mega Evolution, should the line after it go unread; that line then changes nothing', () => {
+    const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Garchomp', 'Kingambit', 'Rillaboom', 'Clefable']});
+    r.read("Charizard's Charizardite Y is reacting to Lee's Omni Ring!", "The opposing Garchomp's Garchompite Z is reacting to Kim's Omni Ring!");
+    r.n.commit();
+    const formes = () => r.b.events.flatMap(e => (e.kind === 'reveal' && e.what === 'forme' ? [`${e.mon.side}${e.mon.slot} ${e.value}`] : []));
+    expect(formes()).toEqual(['me0 Charizard-Mega-Y', 'opp0 Garchomp-Mega-Z']);
+    expect([r.b.live.mons.me0.mega, r.b.live.mons.opp0.mega]).toEqual([true, true]);
+    r.read('Charizard has Mega Evolved into Mega Charizard Y!', 'The opposing Garchomp has Mega Evolved into Mega Garchomp!');
+    r.n.commit();
+    expect(formes()).toEqual(['me0 Charizard-Mega-Y', 'opp0 Garchomp-Mega-Z']);
+  });
+});
+
 describe('Ally Switch (5 Oct)', () => {
   it('the two of a side change places: one coming in for a fainted one goes where it was', () => {
     const r = rig({me: [0, 1], opp: [0, 1]});

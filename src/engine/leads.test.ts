@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {sidesOf} from '../../scripts/build-leads.mjs';
-import {backOdds, eachOdds, leadName, leadOdds, leadRate, type LeadSpecies, type LeadTable} from './leads';
+import {backOdds, eachOdds, leadName, leadOdds, leadOddsAfter, leadRate, type LeadSpecies, type LeadTable} from './leads';
 
 const table = (over: Partial<LeadTable> = {}): LeadTable => ({
   source: {formats: [], sides: 0, complete: 0, from: '', to: ''},
@@ -33,6 +33,27 @@ describe('lead odds', () => {
     expect(leadRate(t, 'Vivillon-Pokeball')).toBe(leadRate(t, 'Vivillon'));
     expect(leadRate(t, 'Vivillon')).toBeGreaterThan(0.6);
     expect(leadRate({...t, tuning: {prior: 10000, pad: 3}}, 'Vivillon')).toBeCloseTo(1 / 3, 2);
+  });
+});
+
+describe('a six met before (8 Dec)', () => {
+  const rematch = {same: 4, one: 1.5, pairs: 100, sameRate: 0.26, oneRate: 0.52};
+
+  it('the two that led last time are likelier again, and so is each pair with one of them', () => {
+    const odds = leadOddsAfter(table({rematch}), SIX, ['B', 'C']);
+    expect(sum(odds)).toBeCloseTo(1);
+    expect(odds[0].pair).toEqual(['B', 'C']);
+    // Knowing nothing else: 4 against 1.5 against 1 (one pair, 8 with one of them, 6 with neither).
+    const p = (a: string, b: string) => odds.find(o => o.pair.includes(a) && o.pair.includes(b))!.p;
+    expect(p('B', 'C') / p('D', 'E')).toBeCloseTo(4);
+    expect(p('B', 'D') / p('D', 'E')).toBeCloseTo(1.5);
+    expect(p('B', 'C')).toBeCloseTo(4 / (4 + 8 * 1.5 + 6));
+  });
+
+  it('no boosts in the table, or no leads known from then: as before', () => {
+    expect(leadOddsAfter(table(), SIX, ['B', 'C'])).toEqual(leadOdds(table(), SIX));
+    expect(leadOddsAfter(table({rematch}), SIX, undefined)).toEqual(leadOdds(table({rematch}), SIX));
+    expect(leadOddsAfter(table({rematch}), SIX, ['B'])).toEqual(leadOdds(table({rematch}), SIX));
   });
 });
 

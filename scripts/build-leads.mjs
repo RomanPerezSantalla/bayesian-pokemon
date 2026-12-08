@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import calc from '@smogon/calc';
 import {Dex} from '@pkmn/dex';
-import {backOdds, backOddsByRates, eachOdds, leadId, leadName, leadOdds, leadOddsByRates} from '../src/engine/leads.ts';
+import {backOdds, backOddsByRates, eachOdds, leadId, leadName, leadOdds, leadOddsAfter, leadOddsByRates} from '../src/engine/leads.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 export const CACHE = path.join(ROOT, '.cache', 'replays');
@@ -162,6 +162,42 @@ function pruned(t, cut = 0.05) {
   return {...t, species, pairs, links};
 }
 
+/**
+ * A six met again: how much likelier the same two lead again, or one of them, than the table's odds say. Fitted on
+ * each game against a six seen before, against the one before it (any players, as they came; not two games of the
+ * same two players, a best-of-three's, where leads are picked against what the other did).
+ */
+function fitRematch(t, sides) {
+  const bySix = new Map();
+  for (const s of sides) {
+    const k = [...s.six].sort().join('|');
+    bySix.set(k, [...(bySix.get(k) ?? []), s]);
+  }
+  const pairs = [];
+  for (const list of bySix.values()) {
+    list.sort((a, b) => a.time - b.time);
+    for (let i = 1; i < list.length; i++) {
+      const [a, b] = [list[i - 1], list[i]];
+      if (!(a.player === b.player && a.opp === b.opp)) pairs.push([a, b]);
+    }
+  }
+  const odds = (r, a, b) => leadOddsAfter({...t, rematch: {...r, pairs: 0, sameRate: 0, oneRate: 0}}, b.six, a.leads).find(o => key(o.pair) === key(b.leads)).p;
+  let best = null;
+  for (const same of [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25]) for (const one of [1, 1.25, 1.5, 2, 2.5, 3, 4]) {
+    const ll = pairs.reduce((s, [a, b]) => s + Math.log(odds({same, one}, a, b)), 0);
+    if (!best || ll > best.ll) best = {ll, same, one};
+  }
+  const base = pairs.reduce((s, [a, b]) => s + Math.log(odds({same: 1, one: 1}, a, b)), 0);
+  const shared = ([a, b]) => b.leads.filter(n => a.leads.includes(n)).length;
+  const r3 = x => Math.round(x * 1000) / 1000;
+  const out = {same: best.same, one: best.one, pairs: pairs.length, sameRate: r3(pairs.filter(p => shared(p) === 2).length / pairs.length),
+    oneRate: r3(pairs.filter(p => shared(p) === 1).length / pairs.length)};
+  console.log(`rematches: ${pairs.length} games against a six seen before; same two led again ${(100 * out.sameRate).toFixed(0)}%, one of them `
+    + `${(100 * out.oneRate).toFixed(0)}%; boosts same ×${best.same}, one ×${best.one} (odds of the real lead ${Math.exp(base / pairs.length).toFixed(3)} → `
+    + `${Math.exp(best.ll / pairs.length).toFixed(3)})`);
+  return out;
+}
+
 /** How the model does on sides it wasn't counted from: where the true pair ranks, and the odds it gave it. */
 function measure(t, sides) {
   const m = {sides: 0, complete: 0, leadTop1: 0, leadTop3: 0, leadTop5: 0, leadLog: 0, backTop1: 0, backTop2: 0, backLog: 0};
@@ -265,7 +301,11 @@ if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
   if (!args.includes('--offline')) await fetchLogs(replays);
 
   const battles = replays.filter(r => fs.existsSync(path.join(CACHE, 'logs', `${r.id}.log`)))
-    .map(r => ({...r, sides: sidesOf(fs.readFileSync(path.join(CACHE, 'logs', `${r.id}.log`), 'utf8'))}));
+    .map(r => {
+      const sides = sidesOf(fs.readFileSync(path.join(CACHE, 'logs', `${r.id}.log`), 'utf8'));
+      // When, and against whom (for the rematches).
+      return {...r, sides: sides.map((s, i) => (s.rejected ? s : {...s, time: r.uploadtime, opp: sides[1 - i]?.player ?? ''}))};
+    });
   const rejected = battles.flatMap(b => b.sides).filter(s => s.rejected);
   const all = battles.flatMap(b => b.sides).filter(s => !s.rejected);
   const why = {};
@@ -295,7 +335,8 @@ if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
   const checked = {leadTop1: r3(best.c.leadTop1), leadTop5: r3(best.c.leadTop5), backTop1: r3(best.c.backTop1), backTop2: r3(best.c.backTop2)};
   console.log(`chosen: prior ${best.tuning.prior}, pad ${best.tuning.pad}`);
 
-  const table = {source, ...pruned(count(all, best.tuning)), checked};
+  const counted = pruned(count(all, best.tuning));
+  const table = {source, ...counted, checked, rematch: fitRematch(counted, all)};
   fs.writeFileSync(OUT, JSON.stringify(table));
   console.log(`${path.relative(ROOT, OUT)}: ${Object.keys(table.species).length} species, ${Object.keys(table.pairs).length} pairs, `
     + `${Object.keys(table.links).length} links, ${(fs.statSync(OUT).size / 1024).toFixed(0)} KB`);

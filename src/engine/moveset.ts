@@ -20,6 +20,8 @@ export interface MoveModel {
   pi: number[];
   w: Float64Array;
   k: number;
+  /** Per item, its factors where the team sheets say more than the rules (see sheetMoveFactors in prior.ts). */
+  itemF?: Map<string, Float64Array>;
 }
 
 const PSEUDO = '__other';
@@ -147,6 +149,9 @@ export function fitToItems(model: MoveModel, items: string[], itemP: number[]) {
 const CHOICE = new Set(['Choice Band', 'Choice Specs', 'Choice Scarf']);
 const CHOICE_FRIENDLY_STATUS = new Set(['trick', 'switcheroo']);
 const CHOICE_OK_STATUS = new Set(['healingwish', 'lunardance', 'memento', 'partingshot']);
+// Good on the first turn only, then locked into failing: as good as never on a Choice item (no Choice Rillaboom in the
+// team sheets has it, beside 9 in 10 of the others).
+const CHOICE_FIRST_TURN = new Set(['fakeout']);
 // Pointless while locked into one move: essentially never on Choice sets.
 const PROTECTS = new Set([
   'protect', 'detect', 'spikyshield', 'kingsshield', 'banefulbunker', 'silktrap', 'burningbulwark', 'obstruct',
@@ -161,6 +166,7 @@ export function moveItemFactor(item: string, moveId: string, isStatus: boolean):
   if (item === 'Assault Vest') return isStatus ? 0 : 1;
   if (CHOICE.has(item)) {
     if (CHOICE_FRIENDLY_STATUS.has(moveId)) return 4;
+    if (CHOICE_FIRST_TURN.has(moveId)) return 0.03;
     if (!isStatus) return 1;
     if (CHOICE_OK_STATUS.has(moveId)) return 0.6;
     return PROTECTS.has(moveId) ? 0.002 : 0.02;
@@ -169,7 +175,7 @@ export function moveItemFactor(item: string, moveId: string, isStatus: boolean):
 }
 
 export function itemFactors(model: MoveModel, item: string): Float64Array {
-  return Float64Array.from(model.ids, (id, i) => moveItemFactor(item, id, model.status[i]));
+  return model.itemF?.get(item) ?? Float64Array.from(model.ids, (id, i) => moveItemFactor(item, id, model.status[i]));
 }
 
 export function indexOfMove(model: MoveModel, name: string) {

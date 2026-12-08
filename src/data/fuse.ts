@@ -17,7 +17,7 @@
  * the share each teammate rank stands for, and species the in-game data doesn't list.
  */
 import {alignmentFit, getGen, toID, STAT_IDS, type Gen} from './dex';
-import type {Dist, FormatData, FormatInfo, SpeciesStats} from './format';
+import type {Dist, FormatData, FormatInfo, SheetTable, SpeciesStats} from './format';
 import type {OfficialEntry, OfficialSnapshot} from './official';
 
 export interface Structure {
@@ -248,7 +248,7 @@ function fuseEntry(
   return names;
 }
 
-export function fuse(info: FormatInfo, structure: Structure, official: OfficialSnapshot | null): FormatData {
+export function fuse(info: FormatInfo, structure: Structure, official: OfficialSnapshot | null, sheets: SheetTable | null = null): FormatData {
   const gen = getGen(info.gen);
   const species: Record<string, SpeciesStats> = {};
   const preview: Record<string, string[]> = {};
@@ -296,9 +296,11 @@ export function fuse(info: FormatInfo, structure: Structure, official: OfficialS
     species,
     preview,
     previewUsage,
+    ...(sheets ? {sheets: sheets.species} : {}),
     sources: {
       official: official ? {season: official.season, date: official.date} : null,
       structure: {smogonId: structure.smogonId, month: structure.month, cutoff: structure.cutoff, battles: structure.battles},
+      sheets: sheets ? {sets: sheets.source.sets, last: sheets.source.ids[1]} : null,
     },
   };
 }

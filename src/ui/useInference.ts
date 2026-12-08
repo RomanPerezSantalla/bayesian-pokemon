@@ -5,7 +5,9 @@ import type {Helping, InferResult, MatchupMatrix, SwitchIns, TrickRoomCounters, 
 
 let worker: Worker | null = null;
 let sentFormat: FormatData | null = null;
+let sentPast: Battle[] | null = null;
 let nextId = 1;
+const NONE: Battle[] = [];
 /**
  * Whether the worker started: it's made when the first battle needs it, from a file named for this page's build. A
  * page left open while the app was rebuilt or redeployed asks for one that's gone, and the worker never answers
@@ -39,9 +41,11 @@ function getWorker() {
  * beside them (in the result, and with the switch-ins once those are done).
  * At team preview, the matchup matrix and Trick Room's counter after those (the last of each stays till another comes:
  * its `six` and `team` say which battle it's for).
+ * `past`: the battles met before (useMetBefore), whose sets count.
  */
 export function useInference(
   fmt: FormatData | null, battle: Battle | undefined, focus: number[], bench: number[] = [], whatIf: WhatIf | null = null, helping: Helping | null = null,
+  past: Battle[] = NONE,
 ) {
   const [result, setResult] = useState<InferResult | null>(null);
   const [switchIns, setSwitchIns] = useState<SwitchIns | null>(null);
@@ -96,13 +100,17 @@ export function useInference(
       w.postMessage({type: 'format', fmt} satisfies WorkerRequest);
       sentFormat = fmt;
     }
+    if (sentPast !== past) {
+      w.postMessage({type: 'past', battles: past} satisfies WorkerRequest);
+      sentPast = past;
+    }
     const reqId = nextId++;
     latest.current = reqId;
     setBusy(true);
     w.postMessage({type: 'infer', reqId, battle, focus, bench, ...(whatIf ? {whatIf} : {}), ...(helping ? {helping} : {})} satisfies WorkerRequest);
     // Everything that matters is in `battle` (events, live state for matchups) and the focus, bench and what-if.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fmt, battle, key]);
+  }, [fmt, battle, key, past]);
 
   return {result, switchIns, trickRoom, matrix, busy, stale, failure};
 }

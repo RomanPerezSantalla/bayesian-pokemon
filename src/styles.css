@@ -234,6 +234,12 @@ table.t th { color: var(--muted); font-weight: 500; }
 .leads .dist { grid-template-columns: minmax(110px, max-content) minmax(48px, 1fr) 44px; }
 .leads .tag { font-size: 12.5px; padding: 3px 8px; }
 .leads .tag b { color: var(--text); font-variant-numeric: tabular-nums; }
+.met-before h3 .note { font-weight: 400; margin-left: 6px; }
+.met-row { display: flex; align-items: center; gap: 8px; }
+.met-row .sprite, .met-row .sprite-fallback { flex: none; }
+.met-what { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
+.met-what .tag { font-size: 12px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 3px; }
+.met-moves { color: var(--muted); font-size: 12.5px; }
 .check-row { display: flex; flex-direction: column; gap: 4px; }
 .check-row .who { font-weight: 600; font-size: 13.5px; }
 .note { font-size: 12px; color: var(--muted); }

@@ -13,7 +13,7 @@ import {
 } from '../ui/battle/actions';
 import {mergeTeams, planImport, readFile} from './backup';
 import {indexedDBStore} from './db';
-import {battleInfo, diff, packBattle, patch, unpackBattle} from './pack';
+import {battleInfo, diff, packBattle, patch, unpackBattle, type BattleInfo} from './pack';
 import type {SavedTeam} from './store';
 
 const data = (f: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../public/data', f), 'utf8'));
@@ -130,7 +130,7 @@ describe('saved battles', () => {
     expect(unpackBattle(packBattle(b))).toStrictEqual(b);
     const p = played(2);
     expect(battleInfo(packBattle(p))).toEqual(battleInfo(p));
-    expect(battleInfo(p)).toMatchObject({id: p.id, label: 'vs Garchomp', entries: p.events.length, turn: p.turn});
+    expect(battleInfo(p)).toMatchObject({id: p.id, label: 'vs Garchomp', entries: p.events.length, turn: p.turn, six: p.oppPreview});
   });
 
   it('diff keeps key order and values that went away', () => {
@@ -231,7 +231,7 @@ describe('the battle database', () => {
       opened.push(db);
       return db as unknown as IDBDatabase;
     };
-    return {opened, store: indexedDBStore(open)};
+    return {disk, opened, store: indexedDBStore(open)};
   }
 
   it('saves on a fresh connection when the old one was dropped', async () => {
@@ -248,6 +248,22 @@ describe('the battle database', () => {
     opened[1].closed = true;
     expect(await store.all()).toHaveLength(1);
     expect(opened).toHaveLength(3);
+  });
+
+  it('a list saved before it had their six (8 Dec) gets it from the battles, once', async () => {
+    const {disk, store: pending} = rig();
+    const store = await pending;
+    const b = played(2);
+    await store.put([b]);
+    // (The stand-in's writes land a moment after the save: listing once lets them.)
+    expect(await store.list()).toHaveLength(1);
+    // The summary as an older version wrote it.
+    const {six: _six, ...old} = disk.info.get(b.id) as BattleInfo;
+    disk.info.set(b.id, old);
+    expect((await store.list())[0].six).toEqual(b.oppPreview);
+    // Written back: the next list reads it as it is.
+    expect((await store.list())[0].six).toEqual(b.oppPreview);
+    expect((disk.info.get(b.id) as BattleInfo).six).toEqual(b.oppPreview);
   });
 
   it('two saves failing together open one new connection', async () => {

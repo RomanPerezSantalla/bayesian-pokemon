@@ -70,7 +70,7 @@ export interface MoveBelief {
 export interface EvidenceNote {
   eventId: string;
   slot: number;
-  kind: SlotLikelihood['kind'] | 'reveal' | 'moves' | 'choice' | 'mega' | 'conflict';
+  kind: SlotLikelihood['kind'] | 'reveal' | 'moves' | 'choice' | 'mega' | 'conflict' | 'past';
   note: string;
   /** Share of prior-to-event belief that could produce this observation at all. */
   consistent: number;
@@ -104,6 +104,8 @@ export interface MonBelief {
   choiceBroken: boolean;
   /** Each Mega forme's own ability (fixed per forme). `abilities` is the one it enters with. */
   megaAbilityOf: Record<string, string>;
+  /** Met before: the moves it showed then, and per hypothesis the share of belief that's "the same sets as then". */
+  then?: {moves: string[]; same: Float64Array};
 }
 
 export interface Beliefs {
@@ -145,7 +147,7 @@ const RESIST_BERRY_OF: Record<string, string> = {
   Steel: 'Babiri Berry', Fairy: 'Roseli Berry', Normal: 'Chilan Berry',
 };
 
-function collectFacts(battle: Battle, slot: number): Facts {
+export function collectFacts(battle: Battle, slot: number): Facts {
   const facts: Facts = {items: [], notItems: [], abilities: [], notAbilities: [], moves: [], notMoves: [], formes: []};
   const push = (list: string[], v: string) => {
     if (v && !list.some(x => toID(x) === toID(v))) list.push(v);
@@ -422,29 +424,38 @@ function spreadBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array)
   });
 }
 
-function moveBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array, facts: Facts): MoveBelief[] {
+/**
+ * `then`: an earlier game's moves (against the same six), and per hypothesis the share of its belief that's "the same
+ * sets as then": there, those moves count as seen.
+ */
+function moveBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array, facts: Facts, then?: {moves: string[]; same: Float64Array}): MoveBelief[] {
   const acc = new Map<string, [number, number]>();
   space.formes.forEach((forme, fi) => {
     const model = forme.moves;
     const revealed = facts.moves.map(m => indexOfMove(model, m)).filter(i => i >= 0);
     const absent = facts.notMoves.map(m => indexOfMove(model, m)).filter(i => i >= 0);
+    const before = [...new Set([...revealed, ...(then?.moves ?? []).map(m => indexOfMove(model, m)).filter(i => i >= 0)])];
+    const notBefore = absent.filter(i => !before.includes(i));
     forme.items.forEach((item, ii) => {
       let wPost = 0;
+      let wSame = 0;
       let wPrior = 0;
       for (let h = 0; h < space.n; h++) {
         if (space.f[h] === fi && space.i[h] === ii) {
           wPost += post[h];
+          wSame += post[h] * (then?.same[h] ?? 0);
           wPrior += prior[h];
         }
       }
       if (wPost < 1e-6 && wPrior < 1e-6) return;
       const factor = itemFactors(model, item);
       const pp = predictMoves(model, revealed, absent, factor);
+      const ps = wSame > 0 && before.length > revealed.length && before.length <= model.k ? predictMoves(model, before, notBefore, factor) : pp;
       const pr = predictMoves(model, [], [], factor);
       model.names.forEach((name, m) => {
         if (isPseudoMove(name)) return;
         const cur = acc.get(name) ?? [0, 0];
-        cur[0] += wPost * pp[m];
+        cur[0] += (wPost - wSame) * pp[m] + wSame * ps[m];
         cur[1] += wPrior * pr[m];
         acc.set(name, cur);
       });
@@ -458,21 +469,16 @@ function moveBeliefs(space: MonSpace, post: Float64Array, prior: Float64Array, f
 
 // --- main ----------------------------------------------------------------------
 
-export function computeBeliefs(fmt: FormatData, battle: Battle): Beliefs {
-  const t0 = performance.now();
-  const gen = getGen(fmt.gen);
+/**
+ * What one battle's log says of each of their Pokémon, added to `logPost` (in the battle's own slot order, as
+ * `ctx.spaces` are): its damage, reveals, move order against yours, moves seen, Choice lock and Megas skipped. An
+ * observation nothing can explain is set aside, with a note. Returns what's left for later: the order of two of
+ * theirs (weighed against each other's beliefs) and which broke a Choice lock.
+ */
+function gatherEvidence(ctx: Ctx, facts: Facts[], logPost: (Float64Array | null)[], notes: EvidenceNote[]): {oppPairs: OppPair[]; choiceBroken: boolean[]} {
+  const {fmt, gen, battle, spaces} = ctx;
   const previews = battle.oppPreview;
-  const facts = previews.map((_, j) => collectFacts(battle, j));
-  const spaces = previews.map((name, j) => (name
-    ? buildMonSpace(fmt, gen, name, previews.filter((p, k) => k !== j && p), {
-      items: facts[j].items, abilities: facts[j].abilities, moves: facts[j].moves, formes: facts[j].formes,
-    })
-    : null));
-  const ctx: Ctx = {fmt, gen, battle, spaces};
   const ctxKey = hashString(JSON.stringify([spaces.map(s => s?.key), battle.settings, battle.myTeam])).toString(36);
-
-  const logPost = spaces.map(s => (s ? Float64Array.from(s.logPrior) : null));
-  const notes: EvidenceNote[] = [];
 
   // Exact update. An observation nothing can explain (a typo, a forgotten Helping Hand,
   // an unmodelled mechanic) would zero everything out, so it is set aside and flagged.
@@ -590,6 +596,79 @@ export function computeBeliefs(fmt: FormatData, battle: Battle): Beliefs {
     }
   });
 
+  return {oppPairs, choiceBroken};
+}
+
+/**
+ * Per Pokémon of theirs (by slot), what earlier battles against the same six say of each of its hypotheses: their log
+ * likelihoods, summed, over this battle's spaces (theirs are the same Pokémon, maybe in other slots). Their order
+ * against each other is left out (it would need both beliefs of that battle).
+ */
+function pastEvidence(fmt: FormatData, gen: Ctx['gen'], battle: Battle, spaces: (MonSpace | null)[], past: Battle[]): Map<number, Float64Array> {
+  const out = new Map<number, Float64Array>();
+  for (const p of past) {
+    const slots = p.oppPreview.map(name => battle.oppPreview.indexOf(name));
+    const ctx: Ctx = {fmt, gen, battle: p, spaces: slots.map(j => (j >= 0 ? spaces[j] : null))};
+    const logPost = ctx.spaces.map(s => (s ? Float64Array.from(s.logPrior) : null));
+    gatherEvidence(ctx, p.oppPreview.map((_, k) => collectFacts(p, k)), logPost, []);
+    slots.forEach((j, k) => {
+      const lp = logPost[k];
+      if (j < 0 || !lp) return;
+      const prior = spaces[j]!.logPrior;
+      const sum = out.get(j) ?? new Float64Array(lp.length);
+      for (let h = 0; h < lp.length; h++) sum[h] += lp[h] - prior[h];
+      out.set(j, sum);
+    });
+  }
+  return out;
+}
+
+/**
+ * How likely a set they showed in an earlier game against the same six is the one they have now: the same player again
+ * keeps 99 sets in 100, someone else with the same six 61 in 100 (Showdown's replays, where 44% of games against a six
+ * seen before are against the same player).
+ */
+export const SAME_SETS = 0.8;
+
+/**
+ * `past`: earlier battles against the same six (see metBefore): what they showed then counts, as likely the same again
+ * (SAME_SETS), never as certain.
+ */
+export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] = []): Beliefs {
+  const t0 = performance.now();
+  const gen = getGen(fmt.gen);
+  const previews = battle.oppPreview;
+  const facts = previews.map((_, j) => collectFacts(battle, j));
+  // What it showed in an earlier game is possible now (an item or move its data doesn't list), as what it shows now is.
+  const shown = previews.map((name, j) => {
+    const then = past.flatMap(p => (name && p.oppPreview.includes(name) ? [collectFacts(p, p.oppPreview.indexOf(name))] : []));
+    const all = (get: (f: Facts) => string[]) => [...new Set([facts[j], ...then].flatMap(get))];
+    return {items: all(f => f.items), abilities: all(f => f.abilities), moves: all(f => f.moves), formes: all(f => f.formes)};
+  });
+  const spaces = previews.map((name, j) => (name ? buildMonSpace(fmt, gen, name, previews.filter((p, k) => k !== j && p), shown[j]) : null));
+  const ctx: Ctx = {fmt, gen, battle, spaces};
+  const logPost = spaces.map(s => (s ? Float64Array.from(s.logPrior) : null));
+  const notes: EvidenceNote[] = [];
+  // Earlier games against this six: each Pokémon's sets then, as likely its sets now.
+  const same: (Float64Array | undefined)[] = [];
+  for (const [j, lik] of pastEvidence(fmt, gen, battle, spaces, past)) {
+    const lp = logPost[j]!;
+    const prior = normalizeLog(spaces[j]!.logPrior);
+    let max = -Infinity;
+    for (let h = 0; h < lik.length; h++) if (prior[h] > 0) max = Math.max(max, lik[h]);
+    if (!(max > -Infinity)) continue;
+    let z = 0;
+    for (let h = 0; h < lik.length; h++) z += prior[h] * Math.exp(lik[h] - max);
+    same[j] = new Float64Array(lik.length);
+    for (let h = 0; h < lik.length; h++) {
+      const a = SAME_SETS * Math.exp(lik[h] - max) / z;
+      same[j]![h] = a / (a + 1 - SAME_SETS);
+      lp[h] += Math.log(a + (1 - SAME_SETS));
+    }
+    notes.push({eventId: 'past', slot: j, kind: 'past', note: `met before (${past.length} game${past.length > 1 ? 's' : ''}): as likely the same sets`, consistent: 1});
+  }
+  const {oppPairs, choiceBroken} = gatherEvidence(ctx, facts, logPost, notes);
+
   const post = logPost.map(lp => (lp ? normalizeLog(lp) : null));
   const active = spaces.map((space, j) => (space && post[j] ? {space, post: post[j]!} : null)).filter(x => x) as {space: MonSpace; post: Float64Array}[];
   if (fmt.itemClause && !applyItemClause(active)) {
@@ -674,7 +753,8 @@ export function computeBeliefs(fmt: FormatData, battle: Battle): Beliefs {
         ? [{name: f.tera, p: 1, prior: formeTera.get(f.tera)?.[1] ?? 0}]
         : [...formeTera.entries()].map(([name, [a, b]]) => ({name, p: a, prior: b})).sort((x, y) => y.p - x.p);
     }
-    return summarize(j, space, p, pr, f, choiceBroken[j], tera);
+    const then = same[j] ? {moves: shown[j].moves.filter(m => !f.moves.includes(m)), same: same[j]!} : undefined;
+    return summarize(j, space, p, pr, f, choiceBroken[j], tera, then);
   });
   return {mons, notes, ms: performance.now() - t0};
 }
@@ -682,6 +762,7 @@ export function computeBeliefs(fmt: FormatData, battle: Battle): Beliefs {
 /** A belief from its posterior: what's shown of it (formes, items, abilities, stats, spreads, moves). */
 function summarize(
   slot: number, space: MonSpace, p: Float64Array, pr: Float64Array, f: Facts, choiceBroken: boolean, tera: DistEntry[] | undefined,
+  then?: {moves: string[]; same: Float64Array},
 ): MonBelief {
   return {
     slot,
@@ -696,9 +777,10 @@ function summarize(
     tera,
     stats: statBeliefs(space, p, pr),
     spreads: spreadBeliefs(space, p, pr),
-    moves: moveBeliefs(space, p, pr, f),
+    moves: moveBeliefs(space, p, pr, f, then),
     choiceBroken,
     megaAbilityOf: Object.fromEntries(space.formes.filter(fm => fm.megaAbility).map(fm => [fm.species, fm.megaAbility!])),
+    ...(then ? {then} : {}),
   };
 }
 
@@ -724,7 +806,7 @@ export function assumingFormes(b: MonBelief, keep: (forme: string) => boolean): 
   if (!(mass > 1e-12) || !(priorMass > 0)) return b;
   normalizeInPlace(p);
   normalizeInPlace(pr);
-  return summarize(b.slot, space, p, pr, b.facts, b.choiceBroken, b.tera);
+  return summarize(b.slot, space, p, pr, b.facts, b.choiceBroken, b.tera, b.then);
 }
 
 export {defaultCondition};

@@ -105,7 +105,18 @@ export async function indexedDBStore(open = openDB): Promise<BattleStore> {
   }
   return {
     kind: 'indexeddb',
-    list: () => run([INFO], 'readonly', tx => request(tx.objectStore(INFO).getAll() as IDBRequest<BattleInfo[]>)),
+    list: async () => {
+      const infos = await run([INFO], 'readonly', tx => request(tx.objectStore(INFO).getAll() as IDBRequest<BattleInfo[]>));
+      if (infos.every(i => i.six)) return infos;
+      // Listed before the list had their six (8 Dec): once, from the battles themselves.
+      const all = await run([BATTLES], 'readonly', tx => request(tx.objectStore(BATTLES).getAll() as IDBRequest<PackedBattle[]>));
+      const fixed = all.map(battleInfo);
+      await run([INFO], 'readwrite', tx => {
+        for (const i of fixed) tx.objectStore(INFO).put(i);
+        return finished(tx);
+      });
+      return fixed;
+    },
     get: async id => {
       const p = await run([BATTLES], 'readonly', tx => request(tx.objectStore(BATTLES).get(id) as IDBRequest<PackedBattle | undefined>));
       return p && unpackBattle(p);

@@ -11,7 +11,7 @@ import {createBattle, emptyField, uid} from './battle';
 import {damageDistribution, fractionalPriority, makeField, makeMove, makePokemon, runCalc} from './calc';
 import {displayPct, mySpec, orderConsistency} from './likelihood';
 import {buildMoveModel, inclusion, itemFactors, movesLogLik} from './moveset';
-import {computeBeliefs, type DistEntry} from './posterior';
+import {computeBeliefs, SAME_SETS, type DistEntry} from './posterior';
 import {predictionSnapshot} from './predict';
 import {applyAction, applyCheck, applyEndTurn, applySwitch, type StateCtx} from './state';
 import type {ActionEvent, Battle, CheckEvent, MonRef, RevealEvent, SideID} from './types';
@@ -226,6 +226,44 @@ describe('certainty from logic', () => {
     ]));
     const inc = computeBeliefs(fmt, b).mons[0]!;
     expect(find(inc.items, 'Sitrus Berry')?.certain).toBe(true);
+  });
+});
+
+describe('met before: an earlier battle against the same six (8 Dec)', () => {
+  // Last time their Garchomp showed a Life Orb and two moves; this time it's in another slot.
+  const then = () => {
+    const b = battleVs(['Garchomp', 'Incineroar']);
+    b.events.push({kind: 'reveal', id: uid(), turn: 1, mon: opp(0), what: 'item', value: 'Life Orb', negate: false});
+    b.events.push(action(b, 1, opp(0), 'Rock Slide'));
+    b.events.push(action(b, 2, opp(0), 'Stomping Tantrum'));
+    return b;
+  };
+
+  it('what it showed then is as likely as the same sets are (SAME_SETS), not known', () => {
+    const now = battleVs(['Incineroar', 'Garchomp']);
+    const plain = computeBeliefs(fmt, now).mons[1]!;
+    const g = computeBeliefs(fmt, now, [then()]).mons[1]!;
+    const lo = p(plain.items, 'Life Orb');
+    // (Item Clause moves it a little: their Incineroar is that much less likely to hold one.)
+    expect(Math.abs(p(g.items, 'Life Orb') - (SAME_SETS + (1 - SAME_SETS) * lo))).toBeLessThan(0.02);
+    expect(find(g.items, 'Life Orb')?.certain).toBeFalsy();
+    expect(g.facts.items).toEqual([]);
+    expect(g.moves.find(m => m.name === 'Stomping Tantrum')!.p).toBeGreaterThan(SAME_SETS);
+    expect(plain.moves.find(m => m.name === 'Stomping Tantrum')!.p).toBeLessThan(SAME_SETS);
+  });
+
+  it('what it shows now wins, with nothing set aside', () => {
+    const now = battleVs(['Incineroar', 'Garchomp']);
+    now.events.push({kind: 'reveal', id: uid(), turn: 1, mon: opp(1), what: 'item', value: 'Choice Scarf', negate: false});
+    const res = computeBeliefs(fmt, now, [then()]);
+    expect(p(res.mons[1]!.items, 'Choice Scarf')).toBe(1);
+    expect(res.notes.filter(n => n.kind === 'conflict')).toEqual([]);
+  });
+
+  it('one that showed nothing then is as it would be (but for Item Clause)', () => {
+    const now = battleVs(['Incineroar', 'Garchomp']);
+    const was = computeBeliefs(fmt, now).mons[0]!.abilities;
+    computeBeliefs(fmt, now, [then()]).mons[0]!.abilities.forEach((x, i) => expect(x.p).toBeCloseTo(was[i].p, 9));
   });
 });
 

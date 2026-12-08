@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import {loadLeads} from '../../data/leads';
-import {backOdds, eachOdds, leadOdds, type LeadTable} from '../../engine/leads';
+import {backOdds, eachOdds, leadOddsAfter, type LeadTable} from '../../engine/leads';
 import type {Battle} from '../../engine/types';
 import {DistRow, pct} from '../common';
 
@@ -34,7 +34,7 @@ export function useLeads(wanted: boolean): LeadTable | null {
  * four is to be one of the two in the back, until both have come in. From Showdown's ladder (scripts/build-leads.mjs):
  * leanings, not calls (the lead pair is in the top five about half the time).
  */
-export function LeadsPanel({battle}: {battle: Battle}) {
+export function LeadsPanel({battle, past = []}: {battle: Battle; past?: Battle[]}) {
   const doubles = battle.live.active.opp.length === 2;
   const table = useLeads(doubles);
   // All six from team preview (a battle opened at its first "sent out" learns them as they come in: no guessing then).
@@ -48,12 +48,15 @@ export function LeadsPanel({battle}: {battle: Battle}) {
   const from = `Showdown's ladder, ${source.battles ?? Math.round(source.sides / 2)} games (${when}).`;
 
   if (!order.length) {
-    const odds = leadOdds(table, six).slice(0, 5);
+    // Met before: the two that led then, likelier again (as Showdown's rematches have it).
+    const last = past[0] ? cameIn(past[0]).slice(0, 2).map(s => past[0].oppPreview[s]) : undefined;
+    const odds = leadOddsAfter(table, six, last).slice(0, 5);
+    const again = (pair: string[]) => last?.length === 2 && pair.every(n => last.includes(n));
     return (
       <div className="panel col leads">
         <h3>Likely leads</h3>
         <div className="dist">
-          {odds.map(o => <DistRow key={o.pair.join('+')} name={o.pair.join(' + ')} p={o.p} />)}
+          {odds.map(o => <DistRow key={o.pair.join('+')} name={`${o.pair.join(' + ')}${again(o.pair) ? ' · last time' : ''}`} p={o.p} />)}
         </div>
         <div className="note">
           {from}{checked && ` The real lead was in its top five ${pct(checked.leadTop5)} of the time (at random, 33%).`}

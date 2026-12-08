@@ -31,6 +31,22 @@ export interface SpeciesStats {
   tera?: Dist;
 }
 
+/**
+ * One Pokémon's team sheets, from Showdown's replays (scripts/build-sheets.mjs): how many different sets, their natures
+ * and moves, and those of each item: [item, sets, natures, moves]. Megas aside (a Mega holds its stone).
+ */
+export interface SheetSpecies {
+  n: number;
+  natures: [string, number][];
+  moves: [string, number][];
+  items: [string, number, [string, number][], [string, number][]][];
+}
+
+export interface SheetTable {
+  source: {formats: string[]; battles: number; sheets: number; sets: number; ids: number[]};
+  species: Record<string, SheetSpecies>;
+}
+
 export interface FormatInfo {
   id: string;
   name: string;
@@ -49,9 +65,12 @@ export interface FormatData extends FormatInfo {
   /** Team-preview name -> formes that appear under it (e.g. Charizard -> Mega Y, Mega X, base). */
   preview: Record<string, string[]>;
   previewUsage: Record<string, number>;
+  /** How natures and moves go with items, by forme, where the replays' team sheets have it (doubles). */
+  sheets?: Record<string, SheetSpecies>;
   sources: {
     official: {season: string; date: string} | null;
     structure: FormatInfo['structure'];
+    sheets?: {sets: number; last: number} | null;
   };
 }
 
@@ -75,14 +94,18 @@ export function loadFormat(id: string): Promise<FormatData> {
     p = (async () => {
       const info = (await loadFormatIndex()).find(f => f.id === id);
       if (!info) throw new Error(`Unknown format ${id}`);
-      const [structure, official] = await Promise.all([
+      const [structure, official, sheets] = await Promise.all([
         fetch(`${base}data/structure-${info.gameType}.json`).then(r => {
           if (!r.ok) throw new Error(`structure data: HTTP ${r.status}`);
           return r.json() as Promise<Structure>;
         }),
         loadOfficial(info.official),
+        // Only VGC's replays have team sheets: none for singles. Without them the board does as it did before.
+        info.gameType === 'doubles'
+          ? fetch(`${base}data/sheets-doubles.json`).then(r => (r.ok ? (r.json() as Promise<SheetTable>) : null)).catch(() => null)
+          : null,
       ]);
-      return fuse(info, structure, official);
+      return fuse(info, structure, official, sheets);
     })();
     p.catch(() => cache.delete(id));
     cache.set(id, p);

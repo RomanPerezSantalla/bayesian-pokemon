@@ -154,6 +154,17 @@ export const battleById = (id: string): Battle | undefined => {
   return b?.id === id ? b : undefined;
 };
 
+/** Saved battles in full, by id (with changes not yet written): the ones met before, for a rematch. */
+export async function battlesById(ids: readonly string[]): Promise<Battle[]> {
+  const db = await storage;
+  const out: Battle[] = [];
+  for (const id of ids) {
+    const b = pending.get(id) ?? (await db.get(id));
+    if (b) out.push(b);
+  }
+  return out;
+}
+
 /** Once the saved battles are listed (a restore compares against them). */
 export const storageReady = async () => {
   await storage;

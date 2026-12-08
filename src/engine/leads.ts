@@ -30,6 +30,12 @@ export interface LeadTable {
   tuning?: {prior: number; pad: number};
   /** How the model did on players held out (the build's cross-validation): the lead pair in its top 5, and so on. */
   checked?: {leadTop1: number; leadTop5: number; backTop1: number; backTop2: number};
+  /**
+   * A six met before: how many times likelier they lead with the same two again (`same`), or with one of the two
+   * (`one`), than the odds say; fitted on games against a six seen before (`pairs` of them), and how often the same
+   * two (`sameRate`) or one of them (`oneRate`) led again there.
+   */
+  rematch?: {same: number; one: number; pairs: number; sameRate: number; oneRate: number};
 }
 
 export interface PairOdds {
@@ -118,6 +124,20 @@ export function leadOdds(t: LeadTable, six: readonly string[]): PairOdds[] {
   return normalize(pairsOf(six).map(pair => {
     const p = t.pairs[pairKey(idIn(t, pair[0]), idIn(t, pair[1]))];
     return {pair, w: leadRate(t, pair[0]) * leadRate(t, pair[1]) * lift(t, p?.[0], p?.[1])};
+  }));
+}
+
+/**
+ * The lead odds against a six met before that led with `last` then: the same two again, or one of them, likelier as
+ * the table's rematch boosts say (none, or no `last`: as leadOdds). `last` named as `six` is.
+ */
+export function leadOddsAfter(t: LeadTable, six: readonly string[], last: readonly string[] | undefined): PairOdds[] {
+  const base = leadOdds(t, six);
+  const r = t.rematch;
+  if (!r || !last || last.length !== 2) return base;
+  return normalize(base.map(({pair, p}) => {
+    const shared = pair.filter(n => last.includes(n)).length;
+    return {pair, w: p * (shared === 2 ? r.same : shared === 1 ? r.one : 1)};
   }));
 }
 
