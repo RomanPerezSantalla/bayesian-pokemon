@@ -11,7 +11,6 @@ import {getGen, isDamagingMove, toID} from '../data/dex';
 import {helpingHandThisTurn, metBefore, myBenchOf} from './battle';
 import {comboMemo, counterSetter, settersOf, type ComboMemo, type PairPlans} from './combo';
 import {stateCtx} from './ctx';
-import {mySpec} from './likelihood';
 import {matchupCell, matrixMemo, type MatrixCell, type MatrixMemo} from './matrix';
 import {computeBeliefs, type MonBelief, type MoveBelief} from './posterior';
 import {DOUBLED_IF} from './power';
@@ -19,7 +18,7 @@ import {
   myMoveInto, oppMoveInto, predictionSnapshot, speedMatchups, speedProfile, switchInTurn, switchOrder, whatIfSnapshot, type AnySwitch, type DamageMatchup, type MegaCount,
   type MoveOpts, type SpeedMatchup, type SpeedProfile, type TheirSwitch, type TurnOf,
 } from './predict';
-import {entryEffect} from './state';
+import {entryEffect, myAbilityNow} from './state';
 import type {Battle, Snapshot} from './types';
 
 export type MonSummary = Omit<MonBelief, 'space' | 'post' | 'prior' | 'then'> & {formeNames: string[]};
@@ -337,7 +336,7 @@ function mySwitchIn(battle: Battle, slot: number, all: (MonBelief | null)[]): Sw
     const turn = switchInTurn(ctx, live, 'me', slot, b.slot, megaField);
     out.push(...theirHits(battle, belief ?? b, all, live, [slot], () => turn).map(h => ({slot: b.slot, r: h.r})));
   }
-  const ability = mySpec(gen, fmt!, battle.myTeam[slot]).ability;
+  const ability = myAbilityNow(gen, fmt!, battle, slot);
   return {hits: out, entry: ability && changesTurn(ability) ? {ability, p: 1} : undefined};
 }
 

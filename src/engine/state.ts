@@ -11,6 +11,7 @@ import {isDamagingMove, move as dexMove, toID, type BoostID, type Gen} from '../
 import type {FormatData} from '../data/format';
 import {heldItem, makePokemon, roostTypes, typeEffectiveness} from './calc';
 import {megaFormeOf, mySpec} from './likelihood';
+import {myBenchOf} from './battle';
 import {reactionEffect, SEEDS} from './abilities';
 import {BINDS, EXPOSES, moveFx, RISES_BEFORE_HIT, SPINS, type MoveFx} from './moves';
 import {
@@ -55,6 +56,39 @@ export function entryEffect(ability: string | undefined): string | undefined {
   if (ability === 'Intimidate') return 'Intimidate';
   if (WEATHER_ABILITY[ability]) return WEATHER_ABILITY[ability];
   return TERRAIN_ABILITY[ability] ? `${TERRAIN_ABILITY[ability]} Terrain` : undefined;
+}
+
+/**
+ * Your Pokémon's ability as it is now, on the field or in the back: a Mega that has evolved stays one when it's
+ * switched out, so its Mega's ability comes back in with it (8 Dec: a Mega's weather, read from the set as the
+ * species' own ability, wasn't offered as a switch-in).
+ */
+export function myAbilityNow(gen: Gen, fmt: FormatData, battle: Battle, slot: number, snap: Snapshot = battle.live): string | undefined {
+  const set = battle.myTeam[slot];
+  return set ? mySpec(gen, fmt, set, snap.mons[`me${slot}`]).ability : undefined;
+}
+
+/**
+ * What an entry ability would change on this field: as entryEffect, but none for a weather or terrain that's up
+ * already, which it can't set again (8 Dec: a terrain setter was offered as a what-if with its terrain up).
+ */
+export function entryChange(ability: string | undefined, field: FieldCondition): string | undefined {
+  const fx = entryEffect(ability);
+  if (!fx || fx === 'Intimidate') return fx;
+  return fx === field.weather || (field.terrain && fx === `${field.terrain} Terrain`) ? undefined : fx;
+}
+
+/**
+ * The board's what-if switches of yours: each one in the back able to fight whose entry changes the turn (a weather, a
+ * terrain, Intimidate, with the ability it has now: myAbilityNow), in for each of yours on the field.
+ */
+export function myEntrySwitches(gen: Gen, fmt: FormatData, battle: Battle): {in: number; out: number; fx: string}[] {
+  const live = battle.live;
+  const onField = live.active.me.filter((s): s is number => s !== null && (live.mons[`me${s}`]?.hp ?? 1) > 0);
+  return myBenchOf(battle, fmt.bring).flatMap(s => {
+    const fx = entryChange(myAbilityNow(gen, fmt, battle, s), live.field);
+    return fx ? onField.map(out => ({in: s, out, fx})) : [];
+  });
 }
 
 const IGNORES_INTIMIDATE = new Set(['Clear Body', 'White Smoke', 'Full Metal Body', 'Hyper Cutter', 'Inner Focus', 'Oblivious', 'Own Tempo', 'Scrappy', 'Mirror Armor']);

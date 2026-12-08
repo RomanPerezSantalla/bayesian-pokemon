@@ -20,8 +20,9 @@ import {BLOCKERS, DROP_REACT, SEEDS} from '../../../engine/abilities';
 import {megaFormeOf, stoneForme} from '../../../engine/likelihood';
 import {moveFx, RISES_BEFORE_HIT} from '../../../engine/moves';
 import {
-  BREAKS_SCREENS, inCommand, maxHPOf, targetNow, TERRAIN_ABILITY, typesOf, WEATHER_ABILITY, WEATHER_ROCK, type StateCtx,
+  BREAKS_SCREENS, inCommand, maxHPOf, myAbilityNow, targetNow, TERRAIN_ABILITY, typesOf, WEATHER_ABILITY, WEATHER_ROCK, type StateCtx,
 } from '../../../engine/state';
+import {movePriority} from '../../../engine/calc';
 import type {MonSummary} from '../../../engine/worker';
 import {
   monKey, sameMon, type ActionEvent, type Battle, type Boosts, type HitResult, type MonRef, type SideID, type Snapshot, type Status,
@@ -282,6 +283,8 @@ export class Narrator {
   private popped: {key: string; item: string} | null = null;
   /** Made by an Encore to use its last move this turn ("…must do an encore!"): that move goes at the priority of the one chosen. */
   private encored = new Set<string>();
+  /** Put where it went this turn by something else: After You, Quash, Instruct, a move that called another. */
+  private placed = new Set<string>();
   /** Theirs whose Trace just showed: the ability pop-up next for it is the one it copied. */
   private traced: string | null = null;
   /**
@@ -309,6 +312,7 @@ export class Narrator {
       this.slept.clear();
       this.calledBy.clear();
       this.encored.clear();
+      this.placed.clear();
       this.instructed.clear();
       this.pending.clear();
       this.quick.clear();
@@ -438,6 +442,27 @@ export class Narrator {
     return `${this.label(d.actor)} · ${d.move}${d.hitCount ? ` ×${d.hitCount}` : ''}${bits.length ? ` → ${bits.join(', ')}` : ''}`;
   }
 
+  /**
+   * Made by an Encore before it moved, it went at the priority of the move chosen, which isn't said: its place tells
+   * its Speed only for one of yours whose every move that could have put it there goes at the Encored move's priority.
+   * Those are its moves no higher than an Encore goes (+1, with Prankster): one higher would have gone before the
+   * Encore (8 Dec: a set all at 0 but Protect had its place thrown away).
+   */
+  private encoreKeepsPlace(ev: ActionEvent): boolean {
+    if (ev.actor.side !== 'me') return false;
+    const b = this.io.battle();
+    const set = b.myTeam[ev.actor.slot];
+    if (!set?.moves.length) return false;
+    const ctx = this.io.ctx(b);
+    const snap = ev.before;
+    const ability = myAbilityNow(this.io.gen, ctx.fmt, b, ev.actor.slot, snap);
+    const hp = snap.mons[monKey(ev.actor)]?.hp;
+    const full = hp === undefined || hp >= maxHPOf(ctx, snap, ev.actor);
+    const priority = (move: string) => movePriority(this.io.gen, move, ability, full, snap.field);
+    const its = priority(ev.move);
+    return set.moves.filter(m => priority(m) <= 1).every(m => priority(m) === its);
+  }
+
   /** Apply what was heard; returns short notes of what was done. */
   feed(events: NarrationEvent[]): string[] {
     this.sync();
@@ -470,10 +495,12 @@ export class Narrator {
     const wanted = this.pending.get(monKey(d.actor));
     this.pending.delete(monKey(d.actor));
     const moved = wanted ? this.reorder(d.actor, wanted.place, wanted.other) : '';
-    // Its priority isn't its own (an Encore made it), something else put it where it went (After You, Quash, Instruct), or
-    // it's changed in a way the app doesn't follow: its place in the turn says nothing of its Speed.
+    // Its priority isn't its own (an Encore made it, from a move that went at another), something else put it where it
+    // went (After You, Quash, Instruct), or it's changed in a way the app doesn't follow: its place in the turn says
+    // nothing of its Speed.
     const odd = !!this.io.battle().live.mons[monKey(d.actor)]?.odd;
-    if (logged?.kind === 'action' && (this.encored.has(monKey(d.actor)) || odd)) this.io.apply(bb => setOrdered(bb, logged.id, false));
+    const encored = logged?.kind === 'action' && this.encored.has(monKey(d.actor)) && !this.encoreKeepsPlace(logged);
+    if (logged?.kind === 'action' && (this.placed.has(monKey(d.actor)) || encored || odd)) this.io.apply(bb => setOrdered(bb, logged.id, false));
     this.instructed.delete(monKey(d.actor));
     this.calledBy.delete(monKey(d.actor));
     const which = this.whichOne(d);
@@ -620,7 +647,7 @@ export class Narrator {
         if (caller) {
           this.calledBy.set(monKey(ev.actor), caller);
           this.instructed.add(monKey(ev.actor));
-          this.encored.add(monKey(ev.actor));
+          this.placed.add(monKey(ev.actor));
         }
         // It couldn't move earlier this turn: the next turn's (but fast asleep, Sleep Talk and Snore are its move). (One
         // that moved already this turn starts the next as it's logged. A move said after ones it must have come before,
@@ -862,7 +889,7 @@ export class Narrator {
         return this.copyBoosts(ev.mon, ev.from, ev.invert);
       case 'outOfTurn':
         // After You, Quash, Instruct: its move this turn goes where they put it, so it says nothing of its Speed.
-        this.encored.add(monKey(ev.mon));
+        this.placed.add(monKey(ev.mon));
         if (ev.again) this.instructed.add(monKey(ev.mon));
         return [];
       case 'types':
@@ -1090,6 +1117,7 @@ export class Narrator {
         this.slept.clear();
         this.calledBy.clear();
         this.encored.clear();
+        this.placed.clear();
         this.instructed.clear();
         this.sealed = true;
         // The turn already ended with its first end-of-turn line.
@@ -1193,6 +1221,7 @@ export class Narrator {
     this.slept.clear();
     this.calledBy.clear();
     this.encored.clear();
+    this.placed.clear();
     this.instructed.clear();
     this.commander = null;
     const now = this.io.battle();

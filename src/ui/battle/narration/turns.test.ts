@@ -754,6 +754,23 @@ describe('a turn as the game writes it', () => {
     expect(turnActions(r.b).find(a => a.move === 'Encore')?.targetRefs).toEqual([{side: 'me', slot: 2}]);
   });
 
+  it('yours made by an Encore keeps its place when every move it could have chosen goes at the Encored one\'s priority (8 Dec)', () => {
+    // Incineroar's moves go at 0 but Fake Out, which would have gone before the Encore: Knock Off went where its Speed put it.
+    const r = rig({me: [1, 2], opp: [0, 3]});
+    r.read('The opposing Clefable used Encore!', 'Incineroar must do an encore!', 'Incineroar used Knock Off on the opposing Salamence!',
+      'The opposing Salamence 70', 'The opposing Salamence used Dragon Claw on Incineroar!', 'Incineroar 80');
+    r.n.commit();
+    expect(turnActions(r.b).map(a => [a.move, a.ordered])).toEqual([['Encore', true], ['Knock Off', true], ['Dragon Claw', true]]);
+  });
+
+  it('…but not when one it could have chosen goes at another: Bullet Punch (+1), Trick Room (−7)', () => {
+    const r = rig({me: [3, 2], opp: [0, 3]});
+    r.read('The opposing Clefable used Encore!', 'Metagross must do an encore!', 'Metagross used Meteor Mash on the opposing Salamence!',
+      'The opposing Salamence 70');
+    r.n.commit();
+    expect(turnActions(r.b).map(a => [a.move, a.ordered])).toEqual([['Encore', true], ['Meteor Mash', false]]);
+  });
+
   it('into a Protect made this turn: nothing happened to it, and no HP is waited for', () => {
     const r = rig({me: [1, 2], opp: [0, 1]});
     r.read('The opposing Salamence used Protect!', 'Incineroar used Fake Out on the opposing Salamence!');

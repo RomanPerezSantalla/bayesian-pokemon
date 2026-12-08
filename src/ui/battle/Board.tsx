@@ -2,9 +2,9 @@ import {Fragment, useState} from 'react';
 import {move as dexMove, STAT_LABELS, toID, type Gen, type StatID} from '../../data/dex';
 import type {FormatData} from '../../data/format';
 import {myBenchOf} from '../../engine/battle';
-import {megaFormeOf, mySpec, preMegaSpecies} from '../../engine/likelihood';
+import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
 import type {DamageMatchup} from '../../engine/predict';
-import {entryEffect, inCommand, maxHPOf} from '../../engine/state';
+import {entryChange, entryEffect, inCommand, maxHPOf, myAbilityNow, myEntrySwitches} from '../../engine/state';
 import type {Battle} from '../../engine/types';
 import type {Helping, Hit, InferResult, SwitchIns, WhatIf} from '../../engine/worker';
 import {Sprite, TypeTab, pct} from '../common';
@@ -424,7 +424,7 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
     const hp = live.mons[`me${slot}`]?.hp ?? max;
     const sw = switchIns?.intoMine[slot];
     const cameIn = idle.includes(slot);
-    const ability = mySpec(gen, fmt, battle.myTeam[slot]).ability;
+    const ability = myAbilityNow(gen, fmt, battle, slot, live);
     return {
       key: `me${slot}`, slot, name: myName(slot),
       species: on && !cameIn ? mySpecies(slot) : asItIs(slot),
@@ -540,20 +540,17 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
       labelOf={caseOf} onVariant={setCase} compact={side} wasOf={w ? wasOf(which) : undefined} />
   );
 
-  // What if: yours on the bench whose entry changes the turn, in for each of yours on the field (one for each place,
-  // so two setters can come in at once); your Megas that bring a weather or terrain (as the column's Mega button, which
-  // counts it), after any switch.
-  const onField = battle.live.active.me.filter((s): s is number => s !== null && (battle.live.mons[`me${s}`]?.hp ?? 1) > 0);
-  const switches = myBenchOf(battle, fmt.bring).flatMap(s => {
-    const fx = entryEffect(mySpec(gen, fmt, battle.myTeam[s]).ability);
-    return fx ? onField.map(out => ({in: s, out, fx})) : [];
-  });
+  // What if: yours on the bench whose entry changes the turn (a Mega that has evolved with its Mega's ability), in for
+  // each of yours on the field (one for each place, so two setters can come in at once); your Megas that bring a
+  // weather or terrain (as the column's Mega button, which counts it), after any switch.
+  const switches = myEntrySwitches(gen, fmt, battle);
   // Theirs that may be in the back (a few, likeliest first) whose likeliest entry changes the turn (at least half the
-  // time), in for each of theirs on the field.
+  // time; not a weather or terrain that's up already), in for each of theirs on the field.
   const theirField = battle.live.active.opp.filter((s): s is number => s !== null && (battle.live.mons[`opp${s}`]?.hp ?? 1) > 0);
   const theirSwitches = candidates.filter(c => c.p >= 0.1).slice(0, 4).flatMap(c => {
     const e = theirEntry(c.slot);
-    return e && e.p >= 0.5 ? theirField.map(out => ({in: c.slot, out, fx: entryEffect(e.ability)!, p: c.p})) : [];
+    const fx = e && e.p >= 0.5 ? entryChange(e.ability, battle.live.field) : undefined;
+    return fx ? theirField.map(out => ({in: c.slot, out, fx, p: c.p})) : [];
   });
   const counted = whatIf?.switches ?? [];
   const theirCounted = whatIf?.theirs ?? [];

@@ -11,7 +11,7 @@ import {stateCtx} from './ctx';
 import {computeBeliefs} from './posterior';
 import {myMoveInto, oppMoveInto, predictionSnapshot, spreadTargets, switchInTurn, whatIfSnapshot, type TheirSwitch} from './predict';
 import {mySpec} from './likelihood';
-import {entryEffect} from './state';
+import {entryChange, entryEffect, myAbilityNow, myEntrySwitches} from './state';
 import type {ActionEvent, Battle} from './types';
 
 const gen = getGen(0);
@@ -135,6 +135,32 @@ describe('what a switch-in or Mega of yours changes this turn: the board\'s what
     expect(idle.myCan).not.toContain(CHARIZARD);
     expect(idle.myMegas).not.toContain(CHARIZARD);
     expect(idle.snap.field.weather).toBeUndefined();
+  });
+
+  it('a Mega that has evolved is still one in the back: in again, its Mega\'s weather comes with it (8 Dec)', () => {
+    const b = battle([KINGAMBIT, INDEEDEE]);
+    b.live.field = {...b.live.field, weather: 'Rain'};
+    const chips = () => myEntrySwitches(gen, fmt, b).filter(o => o.in === CHARIZARD);
+    // Not evolved yet: Blaze, nothing on its way in (and it can't Mega Evolve on it).
+    expect(chips()).toEqual([]);
+    // Evolved earlier, then switched out: Drought, offered in for each of yours on the field.
+    b.live.mons[`me${CHARIZARD}`] = {...b.live.mons[`me${CHARIZARD}`], mega: true};
+    expect(myAbilityNow(gen, fmt, b, CHARIZARD)).toBe('Drought');
+    expect(chips()).toEqual([{in: CHARIZARD, out: KINGAMBIT, fx: 'Sun'}, {in: CHARIZARD, out: INDEEDEE, fx: 'Sun'}]);
+    const live = whatIfSnapshot(stateCtx(fmt, gen, b, computeBeliefs(fmt, b).mons), [{in: CHARIZARD, out: KINGAMBIT}])!;
+    expect(live.field.weather).toBe('Sun');
+    expect(live.active.me).toEqual([CHARIZARD, INDEEDEE]);
+  });
+
+  it('none for a weather or terrain that\'s up already: it can\'t be set again (Intimidate always goes off)', () => {
+    const b = battle([KINGAMBIT, CHARIZARD], 'Psychic');
+    const fx = () => myEntrySwitches(gen, fmt, b).map(o => `${o.in}:${o.fx}`);
+    expect(fx()).toEqual([`${PELIPPER}:Rain`, `${PELIPPER}:Rain`]);
+    b.live.field = {...b.live.field, weather: 'Rain'};
+    expect(fx()).toEqual([]);
+    b.live.field = {...b.live.field, weather: 'Sun', terrain: 'Grassy'};
+    expect(fx()).toEqual([`${INDEEDEE}:Psychic Terrain`, `${INDEEDEE}:Psychic Terrain`, `${PELIPPER}:Rain`, `${PELIPPER}:Rain`]);
+    expect(entryChange('Intimidate', b.live.field)).toBe('Intimidate');
   });
 
   it('no what-if for one that can\'t come in: fainted, on the field, or not brought', () => {
