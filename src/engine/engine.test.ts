@@ -1192,18 +1192,51 @@ Careful Nature
     expect(turnActions(r.b, 1)[0].hits.map(h => h.hpAfter)).toEqual([70, 55]);
   });
 
-  it("a message that wasn't said is no evidence (Life Orb)", () => {
+  it("a message that wasn't said is no evidence on its own (Life Orb)", () => {
+    // Its HP box fell, the line saying why unread.
+    const line = 'The opposing Salamence used Draco Meteor! Charizard 45. The opposing Salamence 90';
     const narrated = doubles();
-    narrated.say('The opposing Salamence used Draco Meteor! Charizard 45');
+    narrated.say(line);
     narrated.n.commit();
     const tapped = doubles();
-    tapped.say('The opposing Salamence used Draco Meteor! Charizard 45');
+    tapped.say(line);
     tapped.n.commit();
     // The same hit tapped in, with the Life Orb chip left off, rules Life Orb out.
     const b2 = {...tapped.b, events: tapped.b.events.map(e => (e.kind === 'action' ? {...e, narrated: undefined} : e))};
     const lo = (b: Battle) => p(computeBeliefs(fmt, b).mons[0]!.items, 'Life Orb');
-    expect(lo(narrated.b)).toBeGreaterThan(0);
+    expect(lo(narrated.b)).toBeGreaterThan(0.5);
     expect(lo(b2)).toBe(0);
+  });
+
+  it('no Life Orb line and no fall in its HP box: no Life Orb, but for Magic Guard, Sheer Force and a pivot', () => {
+    /** The odds on their lead's Life Orb once this is read; `hp`: Charizard's before (on 10, a KO says nothing of the damage). */
+    const odds = (lead: string, line: string, hp?: number) => {
+      const r = rig([lead, 'Rillaboom', 'Incineroar', 'Kingambit'], {me: [0, 1], opp: [0, 1]});
+      if (hp !== undefined) r.b.live.mons.me0.hp = hp;
+      r.say(line);
+      r.n.commit();
+      const lo = p(computeBeliefs(fmt, r.b).mons[0]!.items, 'Life Orb');
+      return lo / (1 - lo);
+    };
+    // The reader reads an HP box whenever its number changes: none read for it, it lost nothing (8 Dec: a Regidrago's
+    // Dragon Energy, at 100% before and after, left Life Orb at 40%). Read again, unchanged: the same.
+    const hit = 'The opposing Salamence used Draco Meteor! Charizard 45';
+    const kept = odds('Salamence', hit);
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(odds('Salamence', `${hit}. The opposing Salamence 90`) / 10);
+    expect(odds('Salamence', `${hit}. The opposing Salamence 100`)).toBeCloseTo(kept, 6);
+
+    // Sheer Force takes no recoil from a move with an added effect (Fire Punch's burn), only from one without.
+    const ko = (lead: string, move: string, fell = false) =>
+      odds(lead, `The opposing ${lead} used ${move}! Charizard 0${fell ? `. The opposing ${lead} 90` : ''}`, 10);
+    expect(ko('Rampardos', 'Fire Punch')).toBeGreaterThan(0.9 * ko('Rampardos', 'Fire Punch', true));
+    expect(ko('Rampardos', 'Brick Break')).toBeLessThan(ko('Rampardos', 'Brick Break', true) / 10);
+    // Magic Guard takes none at all: Reuniclus's Life Orb only loses the share it had with its other abilities.
+    expect(ko('Reuniclus', 'Psychic')).toBeGreaterThan(ko('Reuniclus', 'Psychic', true) / 3);
+    // A move that takes it out (U-turn, Volt Switch, Flip Turn) can have it gone before its box is read: no reading
+    // then says nothing, no more than a fall does.
+    expect(ko('Jolteon', 'Volt Switch')).toBeGreaterThan(0);
+    expect(ko('Jolteon', 'Volt Switch')).toBeCloseTo(ko('Jolteon', 'Volt Switch', true), 6);
   });
 });
 

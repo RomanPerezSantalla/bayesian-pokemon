@@ -17,7 +17,7 @@ import {
 } from './calc';
 import {DROP_REACT, DROP_REACT_ITEMS, announceLikelihood} from './abilities';
 import {
-  CONTACT_PUNISH, DAMAGE_NOT_FROM_STATS, RISES_BEFORE_HIT, attackerAbilityStatusChance, moveFx, moveStatusChance,
+  CONTACT_PUNISH, DAMAGE_NOT_FROM_STATS, RISES_BEFORE_HIT, attackerAbilityStatusChance, moveFx, moveStatusChance, type MoveFx,
 } from './moves';
 import {hitsOn, powerFromHistory} from './power';
 import {NO_ITEM, type FormeSpace, type MonSpace} from './prior';
@@ -364,6 +364,26 @@ export function enduring(battle: Battle, ev: ActionEvent, target: MonRef): boole
   return before.some(e => e.kind === 'action' && e.turn === ev.turn && sameMon(e.actor, target) && toID(e.move) === 'endure' && !e.failed);
 }
 
+/**
+ * Narrated, Life Orb's recoil neither said nor in its HP box: the chance it came all the same, both missed. A line can
+ * go unread, but the box is read whenever its number changes and settles, and the move keeps that reading as its HP
+ * after: every Life Orb and recoil hit of theirs logged from the screen had one, all but five on 2 Dec, the game having
+ * just moved their boxes; and a Life Orb holder of theirs had its line read after every hit (8 Dec: a Regidrago's
+ * Dragon Energy, at 100% before and after, kept Life Orb at 40%).
+ */
+const RECOIL_UNREAD = 0.05;
+
+/**
+ * Its HP box showed it lost nothing over its move: no reading of it kept, or one no lower than before (known then, not
+ * estimated). Not for a move that changes its HP itself (drain, recoil, a cost, Explosion), which can hide Life Orb's,
+ * nor one that takes it out (U-turn, Volt Switch, Flip Turn): it can be gone before its box is read.
+ */
+function boxKept(ev: ActionEvent, before: MonCondition, fx: MoveFx): boolean {
+  if (fx.dr || fx.rc || fx.hpc || fx.sd || fx.sw) return false;
+  if (ev.actorHpAfter === undefined) return true;
+  return !before.hpUnknown && !before.hpEstimated && ev.actorHpAfter >= before.hp;
+}
+
 export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
   const {gen, fmt, battle} = ctx;
   const snap = hitState(ev);
@@ -459,17 +479,19 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       }
     }
 
-    // Life Orb announces itself after every damaging hit.
+    // Life Orb announces itself after every damaging hit, and its recoil shows in its HP box.
     const dealt = ev.hits.some(x => x.target.side === 'me' && !x.noEffect && !x.unread
       && (x.beforeUnknown || x.fainted || x.healed || x.hpAfter < x.hpBefore));
     if (damaging && dealt) {
       const seen = ev.actorTriggers.includes('lifeorb');
+      // Not said: tapped in, there was none; narrated, the line can go unread, but not with its HP box unchanged too.
+      const unsaid = !ev.narrated ? 0 : boxKept(ev, oppCond, fx) ? RECOIL_UNREAD : 1;
       const raw = new Float64Array(space.n);
       for (let h = 0; h < space.n; h++) {
         const v = hypView(fmt, space, h, oppCond);
-        const lo = v.has && v.item === 'Life Orb';
         const exempt = v.ability === 'Magic Guard' || (v.ability === 'Sheer Force' && !!moveData?.secondaries);
-        raw[h] = seen ? (lo && !exempt ? 1 : 0) : (lo && !exempt && !ev.narrated ? 0 : 1);
+        const recoil = v.has && v.item === 'Life Orb' && !exempt;
+        raw[h] = recoil ? (seen ? 1 : unsaid) : seen ? 0 : 1;
       }
       out.push({slot, raw, kind: 'trigger', note: seen ? 'Life Orb recoil' : 'no Life Orb recoil'});
     }
