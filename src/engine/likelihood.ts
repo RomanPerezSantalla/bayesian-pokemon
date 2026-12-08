@@ -368,10 +368,12 @@ export function enduring(battle: Battle, ev: ActionEvent, target: MonRef): boole
  * Narrated, Life Orb's recoil neither said nor in its HP box: the chance it came all the same, both missed. A line can
  * go unread, but the box is read whenever its number changes and settles, and the move keeps that reading as its HP
  * after: every Life Orb and recoil hit of theirs logged from the screen had one, all but five on 2 Dec, the game having
- * just moved their boxes; and a Life Orb holder of theirs had its line read after every hit (8 Dec: a Regidrago's
- * Dragon Energy, at 100% before and after, kept Life Orb at 40%).
+ * just moved their boxes. The line itself was read after all 59 moves that hurt something by a Pokémon that showed Life
+ * Orb in the saved battles (8 Dec), so this is what that measures, not a guess: the rule of succession on none missed
+ * in 59. Not 0, which no later line could undo (8 Dec: a Regidrago's Dragon Energy, at 100% before and after, had kept
+ * Life Orb at 40%).
  */
-const RECOIL_UNREAD = 0.05;
+const RECOIL_UNREAD = (0 + 1) / (59 + 2);
 
 /**
  * Its HP box showed it lost nothing over its move: no reading of it kept, or one no lower than before (known then, not
