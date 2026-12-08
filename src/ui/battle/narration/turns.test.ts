@@ -754,6 +754,13 @@ describe('a turn as the game writes it', () => {
     expect(turnActions(r.b).find(a => a.move === 'Encore')?.targetRefs).toEqual([{side: 'me', slot: 2}]);
   });
 
+  it('"But it fail", its end lost on a white Pokémon behind it (8 Dec): the move failed all the same', () => {
+    const r = rig({me: [1, 2], opp: [0, 3]});
+    r.read('Incineroar used Parting Shot on the opposing Salamence!', 'But it fail');
+    r.n.commit();
+    expect(turnActions(r.b).find(a => a.move === 'Parting Shot')?.failed).toBe(true);
+  });
+
   it('yours made by an Encore keeps its place when every move it could have chosen goes at the Encored one\'s priority (8 Dec)', () => {
     // Incineroar's moves go at 0 but Fake Out, which would have gone before the Encore: Knock Off went where its Speed put it.
     const r = rig({me: [1, 2], opp: [0, 3]});

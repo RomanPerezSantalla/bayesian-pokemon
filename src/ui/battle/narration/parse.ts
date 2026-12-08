@@ -182,6 +182,8 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['became cloaked in a harsh light', 'charge', 'Sky Attack'],
   ['won the battle', 'battleEnd'], ['battled to a draw', 'battleEnd'], ['time has run out', 'battleEnd'],
   ['but it failed', 'fail'], ['it failed', 'fail'], ['does not have enough hp', 'fail'], ['but nothing happened', 'fail'],
+  // Its end lost on a white Pokémon behind the text (8 Dec: "But it fail"): nothing else starts so.
+  ['but it fail', 'fail'],
   ['pokemon was hit', 'hits'], ['was hit', 'hits'],
   ['lost some of its hp', 'recoil'], ['lost some hp', 'recoil'], ['lost some', 'recoil'],
   // Statuses: given, keeping it from moving, ending.
