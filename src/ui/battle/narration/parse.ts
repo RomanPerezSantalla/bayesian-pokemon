@@ -31,6 +31,8 @@ export type NarrationEvent =
   /** A field timer the move-select screen shows (not from a line). */
   | {kind: 'timer'; timer: FieldTimer}
   | {kind: 'immune'; mon?: MonRef}
+  /** "…took the attack!": its Lightning Rod or Storm Drain drew the move in, and took it in for nothing. */
+  | {kind: 'drawn'; mon: MonRef}
   /** "But it failed!" */
   | {kind: 'fail'}
   /** "The Pokémon was hit 3 times!" */
@@ -813,9 +815,11 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           if (last) out.push({kind: 'stat', mon: last, boosts: {atk: 1}, limit: true});
           break;
         case 'skipMove': {
-          // "…took the Future Sight attack!"
+          // "…took the Future Sight attack!": no move used. "…took the attack!": drawn in by its Lightning Rod or Storm
+          // Drain, the only ones that show it.
           const mv = matchAt(words, i, every(env.gen, 'moves'), 0.84, 0.03);
           if (mv) i += mv.len;
+          else if (words[i] === 'attack' && last) out.push({kind: 'drawn', mon: last});
           break;
         }
         case 'popped':

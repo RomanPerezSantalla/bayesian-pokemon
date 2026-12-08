@@ -21,6 +21,7 @@ import {silentItems} from '../../../engine/silence';
 import {inCommand, maxHPOf} from '../../../engine/state';
 import {powerFromHistory} from '../../../engine/power';
 import {stillToMove, turnActions, undo} from '../actions';
+import {openMoments} from '../checks';
 import {readingEvents} from '../ScreenFeed';
 import {fieldTimer} from './messages';
 import {Narrator, type NarratorIO} from './narrator';
@@ -2072,3 +2073,72 @@ describe("what their items would have shown, and didn't (8 Dec)", () => {
   });
 });
 
+describe('misreadings the replay check found (9 Dec)', () => {
+  const ELECTRIC = parseTeam(`Jolteon @ Magnet
+Ability: Volt Absorb
+- Thunderbolt
+- Electroweb
+- Volt Switch
+- Protect
+
+Glaceon @ Never-Melt Ice
+Ability: Snow Cloak
+- Blizzard
+- Icy Wind
+- Protect
+- Shadow Ball`);
+
+  it('Lightning Rod drawing an Electric move in: no effect on it, none hit as aimed (2 Dec: logged as a hit, its box unread)', () => {
+    const play = (...lines: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {team: ELECTRIC, preview: ['Raichu', 'Slowking', 'Runerigus', 'Arbok']});
+      r.read(...lines, "The opposing Raichu's Sp. Atk rose!", 'Glaceon used Protect!', 'Glaceon protected itself!');
+      r.n.commit();
+      const hits = turnActions(r.b, 1).find(a => a.move === 'Thunderbolt')!.hits;
+      const shown = r.b.events.filter(e => e.kind === 'reveal' && e.mon.side === 'opp' && e.what === 'ability').map(e => e.kind === 'reveal' && e.value);
+      return {hits: hits.map(h => [h.target.slot, !!h.noEffect, !!h.unread]), shown};
+    };
+    // Its pop-up read, then the line.
+    expect(play('Jolteon used Thunderbolt!', "their Raichu's Lightning Rod", 'The opposing Raichu took the attack!'))
+      .toEqual({hits: [[0, true, false]], shown: ['Lightning Rod']});
+    // The pop-up missed: the line alone says it was drawn in, by what, and that the one aimed at wasn't hit.
+    expect(play('Jolteon used Thunderbolt on the opposing Slowking!', 'The opposing Raichu took the attack!'))
+      .toEqual({hits: [[0, true, false]], shown: ['Lightning Rod']});
+    // Read late, in a spread move of another type: nothing of it.
+    expect(play('Jolteon used Thunderbolt!', "It's super effective on the opposing Slowking!", 'Glaceon used Blizzard!',
+      'The opposing Raichu took the attack!')).toEqual({hits: [[1, false, true]], shown: []});
+  });
+
+  const checksOf = (b: Battle, context: 'entry' | 'intimidate') =>
+    b.events.filter(e => e.kind === 'check' && e.context === context).map(e => e.kind === 'check' && [e.mon.slot, e.seen]);
+
+  it("my Intimidate's question: only for those it met, not one sent in after (4 Dec: a Heatran's Flash Fire taken for its answer)", () => {
+    const r = rig({me: [0, null], opp: [0, 1]}, {preview: ['Salamence', 'Kingambit', 'Heatran', 'Clefable']});
+    r.read('Go! Incineroar!', "Incineroar's Intimidate", "The opposing Salamence and the opposing Kingambit's Attack fell!");
+    r.n.feed([{kind: 'endTurn'}]);
+    r.read('Kim withdrew Kingambit!', 'Kim sent out Heatran!');
+    expect(openMoments(r.b).filter(o => o.context === 'intimidate')).toEqual([]);
+    r.read('Charizard used Heat Wave!', "their Heatran's Flash Fire", 'Incineroar used Protect!', 'Incineroar protected itself!');
+    r.n.feed([{kind: 'endTurn'}]);
+    expect(checksOf(r.b, 'intimidate')).toEqual([[0, null], [1, null]]);
+  });
+
+  it("…but one sent in with mine after a faint met it, whichever's line came first", () => {
+    const r = rig({me: [0, 2], opp: [0, 1]}, {preview: ['Salamence', 'Kingambit', 'Rillaboom', 'Clefable']});
+    r.read('Charizard used Heat Wave!', 'The opposing Kingambit 0', 'The opposing Kingambit fainted!', 'The opposing Salamence 60',
+      'The opposing Salamence used Dragon Claw on Garchomp!', 'Garchomp 0', 'Garchomp fainted!',
+      'Go! Incineroar!', 'Kim sent out Rillaboom!', "Incineroar's Intimidate",
+      "The opposing Salamence and the opposing Rillaboom's Attack fell!");
+    r.n.feed([{kind: 'endTurn'}]);
+    expect(r.b.live.active).toEqual({me: [0, 1], opp: [0, 2]});
+    expect(checksOf(r.b, 'intimidate')).toEqual([[0, null], [2, null]]);
+  });
+
+  it("a question on its way in, left open (the weather changed), isn't answered by a pop-up of another moment (2 Dec: Lightning Rod)", () => {
+    const r = rig({me: [null, null], opp: [null, null]}, {team: ELECTRIC, preview: ['Raichu', 'Slowking', 'Runerigus', 'Arbok']});
+    r.read('Kim sent out Raichu and Slowking!', 'Go! Jolteon and Glaceon!', 'It started to snow!',
+      'Jolteon used Thunderbolt!', "their Raichu's Lightning Rod", 'The opposing Raichu took the attack!',
+      "The opposing Raichu's Sp. Atk rose!", 'Glaceon used Protect!', 'Glaceon protected itself!');
+    r.n.feed([{kind: 'endTurn'}]);
+    expect(checksOf(r.b, 'entry')).toEqual([[0, null], [1, null]]);
+  });
+});

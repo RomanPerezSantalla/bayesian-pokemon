@@ -16,7 +16,7 @@
  */
 import LEGAL_ABILITIES from '../../../data/abilities.gen.json';
 import {isStatusMove, STAT_LABELS, toID, type BoostID, type Gen} from '../../../data/dex';
-import {BLOCKERS, DROP_REACT, SEEDS} from '../../../engine/abilities';
+import {BLOCKERS, DROP_REACT, ENTRY_ANNOUNCE, INTIMIDATE_REACT, INTIMIDATE_REACT_ITEMS, SEEDS, entryItems} from '../../../engine/abilities';
 import {megaFormeOf, stoneForme} from '../../../engine/likelihood';
 import {moveFx, RISES_BEFORE_HIT} from '../../../engine/moves';
 import {
@@ -798,6 +798,31 @@ export class Narrator {
           this.touch(d, row);
         }
         return [];
+      }
+      case 'drawn': {
+        // "…took the attack!": drawn in by its Lightning Rod (an Electric move) or Storm Drain (a Water one), and taken in
+        // for nothing; a move drawn in is a single target's, so the one it was aimed at wasn't hit (2 Dec: a Thunderbolt
+        // drawn into a Raichu was logged as a hit, its HP unread; its pop-up missed too, on the one aimed at as well).
+        const d = this.draft;
+        if (!d || sameMon(ev.mon, d.actor)) return [];
+        const mon = ev.mon;
+        const type = this.io.gen.moves.get(toID(d.move))?.type;
+        const can = (a: string) => (mon.side === 'opp' ? this.canHave(mon, a) : this.io.battle().myTeam[mon.slot]?.ability === a);
+        const ability = type === 'Electric' ? 'Lightning Rod' : type === 'Water' ? 'Storm Drain' : undefined;
+        // A spread move, one of no type these draw, or not one it can have: a line of another move's, read late. (One
+        // that changed type, Weather Ball in the rain, is left as it is: a hit with nothing read.)
+        if (!ability || d.spread || !can(ability)) return [];
+        d.rows = d.rows.filter(r => sameMon(r.ref, mon));
+        // Its pop-up not read (or read after): the line says which it has.
+        const shown = this.shownAbility && sameMon(this.shownAbility.mon, mon) && this.shownAbility.ability === ability;
+        if (!shown) this.shownAbility = {mon, ability};
+        const notes = shown ? [] : this.ability(this.io.battle(), d, mon, ability);
+        const row = this.row(d, mon);
+        if (row) {
+          Object.assign(row, {noEffect: true, said: true});
+          this.touch(d, row);
+        }
+        return notes;
       }
       case 'fail': {
         const d = this.draft ?? this.reopen();
@@ -1646,10 +1671,16 @@ export class Narrator {
       const c = b.live.mons[key];
       if (!c) continue;
       const since = b.events.slice(b.events.findIndex(e => e.id === o.about) + 1);
-      const shown = since.filter(e => e.kind === 'reveal' && (e.what === 'ability' || e.what === 'item') && !e.negate && sameMon(e.mon, o.mon)).at(-1);
       // The terrain up as it came in: its seed would have gone off too. The weather and terrain up before: an ability
       // that would set them again says nothing.
       const terrain = o.context === 'entry' ? b.live.field.terrain : undefined;
+      // Only what could have shown then answers it: an ability or item that announces itself on its way in, or one that
+      // reacts to an Intimidate. Not another of its pop-ups shown since (2 Dec: a Raichu's Lightning Rod, drawing a
+      // Thunderbolt in, taken for what it showed coming in; 4–5 Dec: a Flash Fire, a Fairy Aura and a Normal Gem for how
+      // they took an Intimidate).
+      const [abilities, items] = o.context === 'entry' ? [ENTRY_ANNOUNCE, entryItems(terrain)] : [INTIMIDATE_REACT, INTIMIDATE_REACT_ITEMS];
+      const shown = since.filter(e => e.kind === 'reveal' && !e.negate && sameMon(e.mon, o.mon)
+        && (e.what === 'ability' ? abilities.has(e.value) : e.what === 'item' && items.has(e.value))).at(-1);
       const already = o.context === 'entry' && o.before ? {weather: o.before.field.weather, terrain: o.before.field.terrain} : undefined;
       if (shown?.kind === 'reveal') {
         this.explained.push(...this.log((bb, cx) => logCheck(cx, bb, {

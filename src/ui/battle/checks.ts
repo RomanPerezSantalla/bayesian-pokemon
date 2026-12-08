@@ -65,10 +65,21 @@ export function openMoments(battle: Battle): OpenMoment[] {
       }
       return;
     }
-    // My Pokémon came in: if it has Intimidate, how each opponent took it.
+    // My Pokémon came in: if it has Intimidate, how each opponent it met took it. Those out as it came in, and any sent in
+    // with it after a faint (all are in before an ability goes off); not one sent in after it, nor one that has left and
+    // come back since (9 Dec: a Heatran and a Floette sent in the turn after it had a Flash Fire and a Fairy Aura, shown
+    // later, taken for how they took its Intimidate).
     if (battle.myTeam[ev.slotIn]?.ability !== 'Intimidate') return;
+    const met = new Set((ev.undo?.live ?? battle.live).active.opp.filter((s): s is number => s !== null));
+    let k = idx + 1;
+    for (; k < events.length && events[k].kind !== 'action' && events[k].kind !== 'endTurn'; k++) {
+      const e = events[k];
+      if (e.kind !== 'switch' || e.side !== 'opp' || e.slotIn === null) continue;
+      if (e.slotOut === null || (e.undo?.live.mons[`opp${e.slotOut}`]?.hp ?? 1) <= 0) met.add(e.slotIn);
+    }
+    const moved = (slot: number) => events.slice(k).some(e => e.kind === 'switch' && e.side === 'opp' && (e.slotIn === slot || e.slotOut === slot));
     for (const slot of battle.live.active.opp) {
-      if (slot === null) continue;
+      if (slot === null || !met.has(slot) || moved(slot)) continue;
       const c = battle.live.mons[`opp${slot}`];
       if (c && c.hp > 0 && !answered.has(`${ev.id}|${slot}|intimidate`)) {
         out.push({about: ev.id, mon: {side: 'opp', slot}, context: 'intimidate', before: ev.undo?.live});
