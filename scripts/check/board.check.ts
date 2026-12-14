@@ -22,7 +22,7 @@ import {makePokemon} from '../../src/engine/calc';
 import {hitState, mySpec} from '../../src/engine/likelihood';
 import {metBefore} from '../../src/engine/battle';
 import {looseKey, publishedFor, type PublishedTeam} from '../../src/data/published';
-import {computeBeliefs, PUBLISHED_SETS, type Beliefs} from '../../src/engine/posterior';
+import {computeBeliefs, PUBLISHED_ITEM, PUBLISHED_SETS, type Beliefs} from '../../src/engine/posterior';
 import {myMoveInto, oppMoveInto, speedMatchups, speedProfile} from '../../src/engine/predict';
 import type {ActionEvent, Battle, MonRef, Snapshot} from '../../src/engine/types';
 import {unpackBattle, type PackedBattle} from '../../src/state/pack';
@@ -42,6 +42,8 @@ const TEAMS_TABLE = '.cache/teams/table-Doubles.json';
 const TEAMS = process.env.TEAMS !== '0' && fs.existsSync(TEAMS_TABLE);
 /** TEAMS_WEIGHTS=0.8,0.5: other weights for pastes and for tournament lists (posterior.ts's PUBLISHED_SETS), to tune them. */
 if (process.env.TEAMS_WEIGHTS) [PUBLISHED_SETS.paste, PUBLISHED_SETS.list] = process.env.TEAMS_WEIGHTS.split(',').map(Number);
+/** TEAMS_KEPT=0.8: another share for a paste's item among those with its stat points (posterior.ts's PUBLISHED_ITEM), to tune it. */
+if (process.env.TEAMS_KEPT) PUBLISHED_ITEM.kept = Number(process.env.TEAMS_KEPT);
 /** Only these battles (ids, comma-separated), for a quick look. */
 const ONLY = process.env.ONLY?.split(',').filter(Boolean);
 

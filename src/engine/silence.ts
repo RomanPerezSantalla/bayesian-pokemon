@@ -23,6 +23,16 @@ export interface Silence {
   raw: Float64Array;
 }
 
+/**
+ * The chance their HP box showed no rise by the next move though Leftovers (Black Sludge) healed them as a turn ended.
+ * Measured: in the battles since 3 Dec (14 Dec, the HP boxes as read since game 1.3), the box showed the heal before the
+ * next move at all 35 turn ends whose Leftovers pop-up said it healed (12 of them its first, one net of its poison). The
+ * box is read apart from the pop-up, so where it stayed, and nothing else at that turn's end could have taken the heal
+ * back, the two missing count together (14 Dec: a Heatran left at 17% kept 99.8% Leftovers, its box at 17% three times
+ * after a turn's end with no pop-up).
+ */
+export const HEAL_UNSHOWN = (0 + 1) / (35 + 2);
+
 /** Abilities that keep a foe's move from lowering its stats, showing their own pop-up instead (any stat). */
 const STOPS_DROPS = new Set(['Clear Body', 'White Smoke', 'Full Metal Body', 'Mirror Armor']);
 /** Ones that keep one stat from falling. */
@@ -56,14 +66,20 @@ export function silentItems(ctx: Ctx): Silence[] {
   const {fmt, gen, battle, spaces} = ctx;
   const events = battle.events as BattleEvent[];
   const out: Silence[] = [];
-  /** Hypotheses of one of theirs with an item that would have shown (Klutz keeps it from working): by POPUP_UNREAD. */
-  const push = (eventId: string, slot: number, note: string, c: MonCondition, would: (item: string, ability: string, species: string) => boolean) => {
+  /**
+   * Hypotheses of one of theirs with an item that would have shown (Klutz keeps it from working): by POPUP_UNREAD, or by
+   * `p` (by its ability) where more than its pop-up would have shown it.
+   */
+  const push = (
+    eventId: string, slot: number, note: string, c: MonCondition, would: (item: string, ability: string, species: string) => boolean,
+    p: (ability: string) => number = () => POPUP_UNREAD,
+  ) => {
     const space = spaces[slot];
     if (!space) return;
     const raw = new Float64Array(space.n).fill(1);
     for (let h = 0; h < space.n; h++) {
       const v = hypView(fmt, space, h, c);
-      if (v.has && v.ability !== 'Klutz' && would(v.item, v.ability, v.spec.species)) raw[h] = POPUP_UNREAD;
+      if (v.has && v.ability !== 'Klutz' && would(v.item, v.ability, v.spec.species)) raw[h] = p(v.ability);
     }
     if (raw.some(x => x !== 1)) out.push({eventId, slot, note, raw});
   };
@@ -78,7 +94,11 @@ export function silentItems(ctx: Ctx): Silence[] {
   };
   const shown = (evs: BattleEvent[], slot: number, item: string) =>
     evs.some(e => e.kind === 'reveal' && e.what === 'item' && !e.negate && e.value === item && e.mon.side === 'opp' && e.mon.slot === slot);
-  const stateAfter = (i: number): Snapshot => events[i + 1]?.undo?.live ?? battle.live;
+  /** Where things stood by the first move after event i: the boxes as read since. */
+  const byNextMove = (i: number): Snapshot => {
+    const next = events.findIndex((e, k) => k > i && e.kind === 'action');
+    return (next < 0 ? undefined : events[next].undo?.live) ?? battle.live;
+  };
   const herbDone = new Set<number>();
   const orbDone = new Set<number>();
   const buttonDone = new Set<number>();
@@ -104,7 +124,7 @@ export function silentItems(ctx: Ctx): Silence[] {
     if (ev.kind === 'endTurn') {
       const snap = ev.undo?.live;
       if (!snap || snap.field.magicRoom || !later(i)) return;
-      const next = stateAfter(i);
+      const next = byNextMove(i);
       const then = after(i);
       for (const slot of snap.active.opp) {
         if (slot === null) continue;
@@ -115,13 +135,23 @@ export function silentItems(ctx: Ctx): Silence[] {
         // Hurt, as its box read: Leftovers' pop-up would show. Not when its box rose by more than Grassy Terrain heals one
         // on the ground (a sixteenth), which says it healed and the pop-up went unread; nor when that heal, first, can have
         // left it full, with nothing for Leftovers to heal (at 93% or more, however the box rounds).
-        const grassy = snap.field.terrain === 'Grassy' && !typesOf(gen, battle.oppPreview[slot] ?? '', c).includes('Flying');
+        const types = typesOf(gen, battle.oppPreview[slot] ?? '', c);
+        const grassy = snap.field.terrain === 'Grassy' && !types.includes('Flying');
         const hurt = !c.hpUnknown && !c.hpEstimated && c.hp < (grassy ? 93 : 100);
         const rose = c2.hp - c.hp > (grassy ? 7 : 0);
         if (hurt && !rose && !leftDone.has(slot) && !shown(then, slot, 'Leftovers') && !shown(then, slot, 'Black Sludge')) {
           leftDone.add(slot);
+          // Its box no higher by the next move says no heal came either (HEAL_UNSHOWN), where it was read (not the
+          // board's own guess at a terrain's heal), it stayed out to be, and nothing else at the turn's end could have
+          // taken the heal back: a status, a trap, Leech Seed, Salt Cure, the sandstorm, the sun on Dry Skin or Solar Power.
+          const hurtToo = c.status === 'psn' || c.status === 'tox' || c.status === 'brn' || !!c.bound || !!c.seeded || !!c.salted
+            || (snap.field.weather === 'Sand' && !types.some(t => t === 'Rock' || t === 'Ground' || t === 'Steel'));
+          const went = then.some(e => e.kind === 'switch' && e.side === 'opp' && e.slotOut === slot);
+          const box = !hurtToo && !went && !c2.hpEstimated && !c2.hpUnknown;
+          const sun = snap.field.weather === 'Sun' || snap.field.weather === 'Harsh Sunshine';
           push(ev.id, slot, `no Leftovers at the end of turn ${ev.turn}`, c,
-            (item, _a, species) => item === 'Leftovers' || (item === 'Black Sludge' && typesOf(gen, species, c).includes('Poison')));
+            (item, _a, species) => item === 'Leftovers' || (item === 'Black Sludge' && typesOf(gen, species, c).includes('Poison')),
+            ability => (box && !(sun && (ability === 'Dry Skin' || ability === 'Solar Power')) ? POPUP_UNREAD * HEAL_UNSHOWN : POPUP_UNREAD));
         }
         // No status after its first turn's end on the field: no orb (once: the status it'd give stays).
         if (!c.status && !c2.status && !orbDone.has(slot) && !shown(then, slot, 'Toxic Orb') && !shown(then, slot, 'Flame Orb')) {

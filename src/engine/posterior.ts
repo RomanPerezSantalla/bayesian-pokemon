@@ -668,6 +668,17 @@ export const SAME_SETS = 0.8;
  */
 export const PUBLISHED_SETS = {paste: 0.7, list: 0.4};
 
+/**
+ * How likely one of theirs with a paste's stat points holds its item too: the rest of the time another, as the data
+ * has those. Its stat points and its item are told apart, so what its damage says of the one isn't taken for the other
+ * (14 Dec: a Heatran whose damage fit a paste's stat points kept that paste's Leftovers at 99.8% with no Leftovers at a
+ * turn's end, nor a rise in its box). Tuned on the 15 battles checked (14 Dec, npm run check:board, TEAMS_KEPT) with a
+ * paste for their six: the items and moves they showed were least surprising at 0.7 to 0.8 (35.9 and 36.1 nats in all,
+ * 37.9 with the paste's item always theirs, 36.4 at 0.5), the KO calls and damage ranges as good. Of the 11 of theirs
+ * whose moves shown were all a paste's, 9 held its item.
+ */
+export const PUBLISHED_ITEM = {kept: 0.7};
+
 /** How likely their sets are a paste's, and the lists', where there are those. */
 export function publishedWeight(has: {paste: boolean; list: boolean}): {paste: number; list: number} {
   const paste = has.paste ? PUBLISHED_SETS.paste : 0;
@@ -713,6 +724,7 @@ function megaOf(gen: Gen, set: PublishedSet): string | undefined {
  * Its published sets as likely its set (publishedWeight), the rest as the data has it: per hypothesis, the factor its
  * prior is multiplied by. A set fits the hypotheses of its forme (its Mega Stone's Mega), item, ability, alignment and
  * stat points; where none does (an ability the format doesn't allow it), it's taken with less of it, down to its forme.
+ * One with stat points holds its item PUBLISHED_ITEM.kept of the time, another (as the data has them) the rest.
  * The moves it has shown count for each set as they do for the data (gatherEvidence): a move of its set's makes that
  * set likelier, one it doesn't have rules it out.
  */
@@ -731,15 +743,20 @@ function publishedLean(gen: Gen, space: MonSpace, prior: Float64Array, sets: Pub
     // P(what it showed | its set's moves are among its four).
     return factors[fi].map(fac => movesLogLik(F.moves, all, N[fi], fac) - movesLogLik(F.moves, known, [], fac));
   });
-  const fits: {k: number; hs: number[]; z: number; ll: number[][]}[] = [];
+  // Per set: the hypotheses it fits, how much of the set each is (its item's share, `ws`), and their prior, z.
+  const fits: {k: number; hs: number[]; ws: number[]; z: number; ll: number[][]}[] = [];
   sets.forEach(({set}, k) => {
     const mega = megaOf(gen, set);
     const named = space.formes.some(F => !F.preMega && toID(F.species) === toID(set.species));
     const formeOk = space.formes.map(F => (mega ? toID(F.species) === toID(mega) : !F.preMega && (!named || toID(F.species) === toID(set.species))));
+    // With its stat points, its item apart from them (PUBLISHED_ITEM): theirs can fit the stat points and not the item.
+    const apart = !!set.sp && !!set.item;
     // Looser each time round: without its stat points, then its alignment, its ability, its item.
     for (let loose = 0; loose <= 4; loose++) {
       const hs: number[] = [];
+      const held: boolean[] = [];
       let z = 0;
+      let zHeld = 0;
       for (let h = 0; h < space.n; h++) {
         if (!formeOk[space.f[h]] || !(prior[h] > 0)) continue;
         const F = space.formes[space.f[h]];
@@ -747,12 +764,19 @@ function publishedLean(gen: Gen, space: MonSpace, prior: Float64Array, sets: Pub
         if (loose < 1 && set.sp && !set.sp.every((v, i) => v === sp.evs[i])) continue;
         if (loose < 2 && set.nature && sp.nature !== set.nature) continue;
         if (loose < 3 && set.ability && toID(F.abilities[space.a[h]]) !== toID(set.ability)) continue;
-        if (loose < 4 && set.item && toID(F.items[space.i[h]]) !== toID(set.item)) continue;
+        const has = !!set.item && toID(F.items[space.i[h]]) === toID(set.item);
+        if (loose < 4 && set.item && !apart && !has) continue;
         hs.push(h);
+        held.push(has);
         z += prior[h];
+        if (has) zHeld += prior[h];
       }
       if (z > 0) {
-        fits.push({k, hs, z, ll: setLL(set.moves)});
+        // Its item PUBLISHED_ITEM.kept of the set, the others the rest, each by its prior among them (where both are).
+        const kept = PUBLISHED_ITEM.kept;
+        const split = apart && zHeld > 0 && zHeld < z * (1 - 1e-9);
+        const ws = held.map(has => (!split ? 1 : has ? (kept * z) / zHeld : ((1 - kept) * z) / (z - zHeld)));
+        fits.push({k, hs, ws, z, ll: setLL(set.moves)});
         break;
       }
     }
@@ -772,16 +796,16 @@ function publishedLean(gen: Gen, space: MonSpace, prior: Float64Array, sets: Pub
   const factor = new Float64Array(space.n).fill(1 - weight.paste - weight.list);
   for (const x of fits) {
     const cx = c(x);
-    for (const h of x.hs) factor[h] += cx * lik(x, h);
+    x.hs.forEach((h, n) => (factor[h] += cx * x.ws[n] * lik(x, h)));
   }
   const share: PublishedShare = {sets: [], hs: [], rs: []};
   for (const x of fits) {
     const cx = c(x);
-    const hs = x.hs.filter(h => lik(x, h) > 0);
-    if (!hs.length) continue;
+    const at = x.hs.map((_, n) => n).filter(n => x.ws[n] * lik(x, x.hs[n]) > 0);
+    if (!at.length) continue;
     share.sets.push(sets[x.k].set);
-    share.hs.push(Int32Array.from(hs));
-    share.rs.push(Float64Array.from(hs, h => (cx * lik(x, h)) / factor[h]));
+    share.hs.push(Int32Array.from(at, n => x.hs[n]));
+    share.rs.push(Float64Array.from(at, n => (cx * x.ws[n] * lik(x, x.hs[n])) / factor[x.hs[n]]));
   }
   return {factor, share};
 }

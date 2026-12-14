@@ -17,7 +17,7 @@ import type {ActionEvent, Battle, SideID} from '../../../engine/types';
 import type {MonSummary} from '../../../engine/worker';
 import {POPUP_UNREAD, actionLikelihoods, hitState, type Ctx, type SlotLikelihood} from '../../../engine/likelihood';
 import {buildMonSpace} from '../../../engine/prior';
-import {silentItems} from '../../../engine/silence';
+import {HEAL_UNSHOWN, silentItems} from '../../../engine/silence';
 import {inCommand, maxHPOf} from '../../../engine/state';
 import {powerFromHistory} from '../../../engine/power';
 import {stillToMove, turnActions, undo} from '../actions';
@@ -1929,7 +1929,7 @@ describe("what their items would have shown, and didn't (8 Dec)", () => {
   };
   const turnOver = (r: ReturnType<typeof rig>) => r.n.feed([{kind: 'endTurn'}]);
 
-  it('Leftovers: hurt as a turn ends, no pop-up and its box no higher: by the pop-ups the reader misses, 1 in 92', () => {
+  it('Leftovers: hurt as a turn ends, no pop-up and its box no higher: by the pop-ups the reader misses, 1 in 92, and the box, 1 in 37', () => {
     const play = (...after: string[]) => {
       const r = rig({me: [0, 1], opp: [0, 1]}, {fmt, preview});
       r.read('Charizard used Heat Wave!', 'The opposing Corviknight 70', 'The opposing Gliscor 80');
@@ -1939,7 +1939,7 @@ describe("what their items would have shown, and didn't (8 Dec)", () => {
       return r;
     };
     const none = play();
-    expect(weighs(none.b, 0)).toContainEqual(['no Leftovers at the end of turn 1', {Leftovers: POPUP_UNREAD}]);
+    expect(weighs(none.b, 0)).toContainEqual(['no Leftovers at the end of turn 1', {Leftovers: POPUP_UNREAD * HEAL_UNSHOWN}]);
     expect(computeBeliefs(fmt, none.b).notes).toContainEqual(expect.objectContaining({slot: 0, kind: 'trigger', note: 'no Leftovers at the end of turn 1'}));
     // Its box read higher before anything moved: healed, its pop-up unread maybe: nothing said of it. Shown: a reveal.
     const notes = (r: ReturnType<typeof rig>) => weighs(r.b, 0).map(([note]) => note);
@@ -1984,6 +1984,33 @@ describe("what their items would have shown, and didn't (8 Dec)", () => {
     // At 95%, the terrain's heal (first) leaves it full: Leftovers has nothing to heal, and shows nothing.
     expect(grassy(5, 95)).toEqual([]);
     expect(grassy(6, 92)).toEqual(['no Leftovers at the end of turn 1']);
+  });
+
+  it("Leftovers: where its box can't tell, the pop-up alone (14 Dec): unread since the turn's end, out before a move, or hurt by more at it", () => {
+    // 14 Dec: a Heatran left at 17% kept 99.8% Leftovers, its box at 17% after a turn's end with no pop-up; the box, read
+    // apart from the pop-up, showed every heal its pop-up told of (35 of 35), so the two count together where it can tell.
+    const play = (setup: (r: ReturnType<typeof rig>) => void, ...after: string[]) => {
+      const r = rig({me: [0, 1], opp: [3, 0]}, {fmt, preview});
+      setup(r);
+      r.read('Charizard used Heat Wave!', 'The opposing Kingambit 70', 'The opposing Corviknight 80');
+      turnOver(r);
+      r.read(...after, 'Charizard used Protect!', 'Charizard protected itself!');
+      r.n.commit();
+      return weighs(r.b, 3).filter(([note]) => note.startsWith('no Leftovers'));
+    };
+    const both = [['no Leftovers at the end of turn 1', {Leftovers: POPUP_UNREAD * HEAL_UNSHOWN}]];
+    const popup = [['no Leftovers at the end of turn 1', {Leftovers: POPUP_UNREAD}]];
+    expect(play(() => {})).toEqual(both);
+    // Grassy Terrain: its heal is the board's guess till the box is read; read a sixteenth up, Leftovers' would show too.
+    const grassy = (r: ReturnType<typeof rig>) => (r.b.live.field.terrain = 'Grassy');
+    expect(play(grassy)).toEqual(popup);
+    expect(play(grassy, 'The opposing Kingambit 76')).toEqual(both);
+    // Poisoned, its poison takes back what Leftovers heals: a box no higher says nothing.
+    expect(play(r => (r.b.live.mons.opp3 = {...r.b.live.mons.opp3!, status: 'psn'}))).toEqual(popup);
+    // The sandstorm hurts Sneasler, not Kingambit (a Steel type).
+    expect(play(r => (r.b.live.field.weather = 'Sand'))).toEqual(both);
+    // Called back before a move: its box went with it.
+    expect(play(() => {}, 'Kim withdrew Kingambit!', 'Kim sent out Sneasler!')).toEqual(popup);
   });
 
   it('a Toxic Orb: no status as its first turn on the field ends (once); none looked for on a Poison type', () => {

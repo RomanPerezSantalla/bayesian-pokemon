@@ -12,7 +12,7 @@ import {createBattle, emptyField, uid} from './battle';
 import {damageDistribution, fractionalPriority, makeField, makeMove, makePokemon, runCalc} from './calc';
 import {displayPct, mySpec, orderConsistency} from './likelihood';
 import {buildMoveModel, inclusion, itemFactors, movesLogLik} from './moveset';
-import {computeBeliefs, PUBLISHED_SETS, publishedWeight, SAME_SETS, type DistEntry} from './posterior';
+import {computeBeliefs, PUBLISHED_ITEM, PUBLISHED_SETS, publishedWeight, SAME_SETS, type DistEntry} from './posterior';
 import {predictionSnapshot} from './predict';
 import {applyAction, applyCheck, applyEndTurn, applySwitch, type StateCtx} from './state';
 import type {ActionEvent, Battle, CheckEvent, MonRef, RevealEvent, SideID} from './types';
@@ -295,11 +295,11 @@ describe('published teams of their six (8 Dec)', () => {
     return b;
   };
 
-  it('a paste\'s set is as likely as a paste is (PUBLISHED_SETS), not known', () => {
+  it('a paste\'s set is as likely as a paste is (PUBLISHED_SETS), not known; its item a little less (PUBLISHED_ITEM)', () => {
     const w = PUBLISHED_SETS.paste;
     const plain = kingambit(vs());
     const g = kingambit(vs(), [team('paste')]);
-    expect(Math.abs(p(g.items, 'Focus Sash') - (w + (1 - w) * p(plain.items, 'Focus Sash')))).toBeLessThan(0.02);
+    expect(Math.abs(p(g.items, 'Focus Sash') - (w * PUBLISHED_ITEM.kept + (1 - w) * p(plain.items, 'Focus Sash')))).toBeLessThan(0.02);
     expect(find(g.items, 'Focus Sash')?.certain).toBeFalsy();
     // Its stat points, which the data never gives it, and its moves.
     const spread = g.spreads.find(s => s.nature === 'Adamant' && s.evs.join() === SP.join());
@@ -345,6 +345,25 @@ describe('published teams of their six (8 Dec)', () => {
     const res = computeBeliefs(fmt, b, [], [team('paste')]);
     expect(p(res.mons[1]!.items, 'Black Glasses')).toBe(1);
     expect(res.notes.filter(n => n.kind === 'conflict')).toEqual([]);
+  });
+
+  it("a paste's stat points and its item apart: another item shown leaves it the paste's stat points as likely as they were with it", () => {
+    // 14 Dec: a Heatran's damage fit a paste's stat points, and the paste's Leftovers went with them, at 99.8% with no
+    // Leftovers at a turn's end nor a rise in its box. One with the stat points holds the item PUBLISHED_ITEM.kept of the
+    // time, another as the data has them the rest: so its item shown otherwise keeps (1 - kept) of that set's share.
+    const w = PUBLISHED_SETS.paste;
+    const kept = PUBLISHED_ITEM.kept;
+    const sash = p(kingambit(vs()).items, 'Focus Sash');
+    const b = vs();
+    b.events.push({kind: 'reveal', id: uid(), turn: 1, mon: opp(1), what: 'item', value: 'Black Glasses', negate: false});
+    const g = kingambit(b, [team('paste')]);
+    const ours = g.spreads.filter(s => s.nature === 'Adamant' && s.evs.join() === SP.join()).reduce((a, s) => a + s.p, 0);
+    const set = (w * (1 - kept)) / (1 - sash);
+    expect(Math.abs(ours - set / (set + 1 - w))).toBeLessThan(0.03);
+    expect(ours).toBeGreaterThan(0.1);
+    // Not so a list, which gives no stat points: its item is all of it.
+    const list = kingambit(b, [team('list')]);
+    expect(p(list.items, 'Black Glasses')).toBe(1);
   });
 
   it('a set for another of theirs changes nothing of this one (but for Item Clause)', () => {
