@@ -261,6 +261,8 @@ export interface SwitchEvent {
   position: number;
   slotIn: number | null;
   slotOut: number | null;
+  /** Put right from its HP box: the one there before was read wrong (or its switch went unread). */
+  fixed?: true;
 }
 
 export interface EndTurnEvent {

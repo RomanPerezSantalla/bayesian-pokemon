@@ -396,8 +396,13 @@ let lineWords: ReadonlySet<string> | undefined;
 const isLineWord = (w: string) => (lineWords ??= new Set([
   ...PHRASES.flatMap(([p]) => p), ...HAZARDS.flatMap(([p]) => p), ...STAT_LINE_WORDS, ...COMMON_WORDS,
 ])).has(w);
-/** Words that follow a name, run into it by the reader: a trainer's ("tenkiwithdrew Whimsicott!"). */
-const AFTER_A_NAME = ['withdrew', 'used', 'fainted'];
+/**
+ * Words that follow a name, run into it by the reader: a trainer's ("tenkiwithdrew Whimsicott!"; 14 Dec: one letter's
+ * run into "sent", and the one sent out taken for one of yours).
+ */
+const AFTER_A_NAME = ['withdrew', 'sent', 'used', 'fainted'];
+/** Words run into the Pokémon's name before them, sent out: "Sinistchaand Sneasler", "Absolthe Sociable". */
+const JOINED = ['and', 'the'];
 
 const nameCache = new WeakMap<Gen, Set<string>>();
 /** A species', move's, item's or ability's name, run together (never taken apart). */
@@ -430,16 +435,19 @@ function lineWordsIn(w: string): string[] | null {
 /**
  * Words the reader ran together, taken apart: "Butit failed!", "…had its HPrestored." (6 Oct: neither was taken in), a
  * trainer's name run into "withdrew", "Acritical hit!" (14 Dec: a crit missed, and the KO it made was taken as one
- * without). Only into words the game's lines use: a name stays whole (Moonblast, Overheat).
+ * without), a Pokémon's into the "and" or title after it ("…sent out Sinistchaand Sneasler!", 5 Dec: their second
+ * lead taken for one of yours). Only into words the game's lines use: a name stays whole (Moonblast, Overheat).
  */
 function unmerged(gen: Gen, words: string[]): string[] {
   const out: string[] = [];
   for (const w of words) {
     const parts = w.length < 4 || isLineWord(w) || isName(gen, w) ? null
       : lineWordsIn(w) ?? (w.startsWith('a') && isLineWord(w.slice(1)) ? ['a', w.slice(1)] : null);
-    const tail = parts ? undefined : AFTER_A_NAME.find(t => w.length >= t.length + 2 && w.endsWith(t) && !isName(gen, w));
+    const tail = parts ? undefined : AFTER_A_NAME.find(t => w.length > t.length && w.endsWith(t) && !isName(gen, w));
+    const joined = parts || tail || isName(gen, w) ? undefined : JOINED.find(t => w.endsWith(t) && isName(gen, w.slice(0, -t.length)));
     if (parts) out.push(...parts);
     else if (tail) out.push(w.slice(0, -tail.length), tail);
+    else if (joined) out.push(w.slice(0, -joined.length), joined);
     else out.push(w);
   }
   return out;
@@ -513,16 +521,27 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
     }
     return null;
   };
+  /**
+   * A title after a name sent out ("Salamence the Alola Champion and Kingambit!") runs to the next "and", or the line's
+   * end: none of it is a Pokémon (10 Dec: "Camerupt the Former Alpha" was taken for their Primarina, and the Rillaboom
+   * named after it left out).
+   */
+  const pastTitle = () => {
+    if (words[i] !== 'the') return;
+    while (i < words.length && words[i] !== 'and' && !OPPOSING.has(words[i])) i++;
+  };
   /** Doubles sends out two at once: "…sent out Salamence and Rillaboom!", "Go! Incineroar and Sneasler!". */
   const sentOut = (m: {ref: MonRef; len: number; at: number}) => {
     out.push({kind: 'sendOut', mon: m.ref});
     room[m.ref.side] = Math.max(0, room[m.ref.side] - 1);
     named(m.ref, m.at + m.len);
+    pastTitle();
     const second = words[i] === 'and' ? sideAt(i + 1, m.ref.side) : null;
     if (second) {
       out.push({kind: 'sendOut', mon: second.ref});
       room[second.ref.side] = Math.max(0, room[second.ref.side] - 1);
       named(second.ref, second.at + second.len);
+      pastTitle();
     }
   };
   /**
@@ -983,8 +1002,11 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           break;
         }
         case 'sendOut': {
-          // "The opposing trainer sent out Kingambit!" (the game says it only of theirs), "I sent Dragapult".
-          const m = nextOnSide(i, 5, ctx ?? 'opp');
+          // "Kim sent out Kingambit!": the game says it only of theirs, and the words before it are their trainer's name,
+          // whatever they say (11 and 14 Dec: names read as words for you put their leads on your side). The names
+          // after it are theirs.
+          ctx = 'opp';
+          const m = nextOnSide(i, 5, 'opp');
           if (m) sentOut(m);
           break;
         }
@@ -1004,8 +1026,9 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
         case 'withdrawAfter': {
           // "Salamence, come back!", "Garchomp went back to Roman!" are about the one just named;
           // "The opposing trainer withdrew Salamence!", "Come back, Salamence!" name it after. "… withdrew" is
-          // only ever said of theirs (yours are told "…, come back!"), so of a species both sides have, theirs.
-          const theirs = ph.kind === 'withdrawAfter' ? nextOnSide(i, 3, ctx === 'me' ? 'me' : 'opp') : null;
+          // only ever said of theirs (yours are told "…, come back!"), so of a species both sides have, theirs,
+          // whatever their trainer's name before it says.
+          const theirs = ph.kind === 'withdrawAfter' ? nextOnSide(i, 3, 'opp') : null;
           const m = ph.kind === 'withdraw' && afterName ? null : theirs ?? nextMon(i, 3);
           if (m) named(m.ref, m.at + m.len);
           const gone = m?.ref ?? last;

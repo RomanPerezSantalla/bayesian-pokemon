@@ -4,13 +4,22 @@ import {backOdds, eachOdds, leadOddsAfter, type LeadTable} from '../../engine/le
 import type {Battle} from '../../engine/types';
 import {DistRow, pct} from '../common';
 
-/** Their slots in the order they first came in: the first two led. */
+/**
+ * Their slots in the order they first came in: the first two led. One whose place its HP box gave another before anyone
+ * moved was a lead read wrong: it never came in.
+ */
 export function cameIn(battle: Battle): number[] {
   const out: number[] = [];
   const add = (slot: number | null | undefined) => {
     if (slot !== null && slot !== undefined && !out.includes(slot)) out.push(slot);
   };
-  for (const ev of battle.events) if (ev.kind === 'switch' && ev.side === 'opp') add(ev.slotIn);
+  let moved = false;
+  for (const ev of battle.events) {
+    if (ev.kind === 'action') moved = true;
+    if (ev.kind !== 'switch' || ev.side !== 'opp') continue;
+    if (ev.fixed && !moved && ev.slotOut !== null && out.includes(ev.slotOut)) out.splice(out.indexOf(ev.slotOut), 1);
+    add(ev.slotIn);
+  }
   battle.live.active.opp.forEach(add);
   return out;
 }

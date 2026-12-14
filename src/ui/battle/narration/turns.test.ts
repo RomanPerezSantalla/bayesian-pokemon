@@ -22,6 +22,7 @@ import {inCommand, maxHPOf} from '../../../engine/state';
 import {powerFromHistory} from '../../../engine/power';
 import {stillToMove, turnActions, undo} from '../actions';
 import {openMoments} from '../checks';
+import {cameIn} from '../Leads';
 import {readingEvents} from '../ScreenFeed';
 import {fieldTimer} from './messages';
 import {Narrator, type NarratorIO} from './narrator';
@@ -2327,5 +2328,45 @@ Ability: Snow Cloak
     // Only it hit (its partner protected; a crit), its pop-up missed.
     expect(play('The opposing Clefable protected itself!', 'A critical hit!', 'The opposing Sneasler 45', "The opposing Sneasler's Speed fell!",
       'The opposing Sneasler returned its stats to normal using its White Herb!')).toEqual([0, 0]);
+  });
+});
+
+describe('leads read wrong (14 Dec evening: the first turn split in two, every timer a turn early)', () => {
+  const PREVIEW = ['Incineroar', 'Whimsicott', 'Primarina', 'Rillaboom'];
+  const parsed = (line: string, active: Battle['live']['active'] = {me: [null, null], opp: [null, null]}) =>
+    parseNarration(line, {battle: rig(active, {preview: PREVIEW}).b, gen, mons: undefined});
+  const theirs = (...slots: number[]) => slots.map(slot => ({kind: 'sendOut', mon: {side: 'opp', slot}}));
+
+  it('"… sent out …!" is theirs, whatever their trainer is called; titles and words run together aside', () => {
+    // Incineroar on both sides: a name read as a word for you took theirs for yours.
+    expect(parsed('Me sent out Incineroar and Whimsicott!')).toEqual(theirs(0, 1));
+    expect(parsed('We sent out Whimsicott and Incineroar!')).toEqual(theirs(1, 0));
+    // A name run into "sent", a Pokémon's into "and" or its title.
+    expect(parsed('Ksent out Incineroar!')).toEqual(theirs(0));
+    expect(parsed('Kim sent out Whimsicottand Incineroar!')).toEqual(theirs(1, 0));
+    expect(parsed('Kim sent out Whimsicottthe Sociable and Incineroar!')).toEqual(theirs(1, 0));
+    // A title is no Pokémon ("the Former Alpha" was taken for a Primarina, and the one after it left out).
+    expect(parsed('Kim sent out Whimsicott the Former Alpha and Rillaboom the Sociable!')).toEqual(theirs(1, 3));
+    // "… withdrew …!" is theirs too.
+    expect(parsed('Me withdrew Incineroar!', {me: [0, 1], opp: [0, 1]}).filter(e => e.kind === 'withdraw'))
+      .toEqual([{kind: 'withdraw', mon: {side: 'opp', slot: 0}, voluntary: true}]);
+  });
+
+  it('one its HP box puts in before anyone moved was there all along: the first turn stays one, its timers counted once', () => {
+    const r = rig({me: [null, null], opp: [null, null]}, {preview: ['Salamence', 'Kingambit', 'Rillaboom', 'Clefable']});
+    // Their second lead read as another of theirs; its HP box shows which.
+    r.read('Kim sent out Salamence and Kingambit!', 'Go! Charizard and Incineroar!');
+    r.n.feed([{kind: 'onField', mon: {side: 'opp', slot: 2}, position: 1}]);
+    expect(r.b.live.active.opp).toEqual([0, 2]);
+    // Their leads, as a rematch is shown them: the one read wrong never came in.
+    expect(cameIn(r.b)).toEqual([0, 2]);
+    r.read('The opposing Salamence used Tailwind!', 'A tailwind started blowing on the opposing side!',
+      'The opposing Rillaboom used Protect!', 'The opposing Rillaboom protected itself!');
+    r.n.commit();
+    expect(r.b.turn).toBe(1);
+    expect(turnActions(r.b, 1).map(a => a.move)).toEqual(['Tailwind', 'Protect']);
+    r.n.feed([{kind: 'endTurn'}]);
+    expect(r.b.turn).toBe(2);
+    expect(r.b.live.field.turns?.['opp.tailwind']).toBe(3);
   });
 });

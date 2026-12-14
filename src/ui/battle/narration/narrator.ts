@@ -967,7 +967,7 @@ export class Narrator {
         if (now.live.active[side].includes(slot) || ev.position >= now.live.active[side].length) return [];
         const done = this.commit();
         this.sealed = true;
-        this.explained.push(...this.log((bb, c) => logSwitch(c, bb, side, ev.position, slot)));
+        this.explained.push(...this.log((bb, c) => logSwitch(c, bb, side, ev.position, slot, true, true)));
         return [done, `${this.label(ev.mon)} is out (its HP box): logged as come in`];
       }
       case 'places':

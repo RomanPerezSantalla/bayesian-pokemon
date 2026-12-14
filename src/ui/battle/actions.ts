@@ -45,7 +45,9 @@ export const ordinal = (n: number) => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n
 /**
  * Came in this turn, so it can't also move in it: switching in by choice uses the turn, and
  * one arriving mid-turn (U-turn, Eject Button, a faint) waits for the next. Only a replacement
- * for a fainted Pokémon sent in before anyone moved (the end of last turn) gets to act.
+ * for a fainted Pokémon sent in before anyone moved (the end of last turn) gets to act, and one
+ * its HP box put in place before anyone moved: it was there already, read wrong (11–14 Dec: leads
+ * read wrong split the first turn in two, and every timer ran a turn early).
  */
 export function cameInThisTurn(b: Battle, ref: MonRef): boolean {
   let moved = false;
@@ -55,7 +57,7 @@ export function cameInThisTurn(b: Battle, ref: MonRef): boolean {
     else if (e.kind === 'switch' && e.side === ref.side && e.slotIn === ref.slot) {
       const out = e.slotOut;
       const replacedFainted = out === null || (e.undo?.live.mons[`${e.side}${out}`]?.hp ?? 1) <= 0;
-      if (moved || !replacedFainted) return true;
+      if (moved || !(replacedFainted || e.fixed)) return true;
     }
   }
   return false;
@@ -129,8 +131,12 @@ export function logAction(ctx: StateCtx, b: Battle, draft: ActionDraft): Battle 
   return cur;
 }
 
-export function logSwitch(ctx: StateCtx, b: Battle, side: SideID, position: number, slotIn: number | null, entryAbility = true): Battle {
-  const ev: BattleEvent = {kind: 'switch', id: uid(), turn: b.turn, side, position, slotIn, slotOut: b.live.active[side][position]};
+/** `fixed`: put right from its HP box, not a switch read (SwitchEvent.fixed). */
+export function logSwitch(
+  ctx: StateCtx, b: Battle, side: SideID, position: number, slotIn: number | null, entryAbility = true, fixed = false,
+): Battle {
+  const slotOut = b.live.active[side][position];
+  const ev: BattleEvent = {kind: 'switch', id: uid(), turn: b.turn, side, position, slotIn, slotOut, ...(fixed ? {fixed: true as const} : {})};
   return push(b, ev, applySwitch(ctx, b.live, side, position, slotIn, entryAbility));
 }
 
