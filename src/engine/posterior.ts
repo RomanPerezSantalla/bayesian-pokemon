@@ -188,7 +188,9 @@ export function collectFacts(battle: Battle, slot: number): Facts {
     } else if (ev.kind === 'check' && ev.mon.side === 'opp' && ev.mon.slot === slot && ev.seen) {
       const then = ev.undo?.live.mons[`opp${slot}`];
       if (!(ev.seenKind === 'item' ? then?.holds : then?.abilityChanged)) push(ev.seenKind === 'item' ? facts.items : facts.abilities, ev.seen);
-    } else if (ev.kind === 'action' && ev.actor.side === 'me') {
+    } else if (ev.kind === 'action') {
+      // A hit on it, by one of mine or by its partner: what the game showed of its item or ability is its own all the
+      // same (7 Dec: a Regice's Weakness Policy, set off by its Sneasler's Rock Tomb, left the board guessing its item).
       const then = ev.before.mons[`opp${slot}`];
       for (const hit of ev.hits) {
         if (hit.target.side !== 'opp' || hit.target.slot !== slot) continue;

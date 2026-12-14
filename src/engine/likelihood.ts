@@ -514,6 +514,27 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       }
       out.push({slot, raw, kind: 'trigger', note: seen ? 'Life Orb recoil' : 'no Life Orb recoil'});
     }
+
+    // Its move on its partner: an item the game showed for the partner with it is the partner's (7 Dec: a Regice's
+    // Weakness Policy, set off by its Sneasler's Rock Tomb, left the board guessing its item). One not shown says nothing
+    // here: whether it would have is down to how the move did on it, not worked out for a move on its own side.
+    for (const hit of ev.hits) {
+      if (hit.target.side !== 'opp' || hit.target.slot === slot || hit.noEffect) continue;
+      const shown = hit.triggers.filter(t => t === 'wp' || t === 'sitrus' || t === 'sash' || t === 'berry');
+      const space = ctx.spaces[hit.target.slot];
+      const cond = condOf(snap, hit.target, hit.hpBefore);
+      // One given it (Trick) says nothing of its own.
+      if (!shown.length || !space || cond.holds) continue;
+      const raw = new Float64Array(space.n);
+      for (let h = 0; h < space.n; h++) {
+        const v = hypView(fmt, space, h, cond);
+        const held = itemWorks(v, snap) ? v.item : '';
+        raw[h] = shown.every(t => t === 'wp' ? held === 'Weakness Policy' : t === 'sitrus' ? held === 'Sitrus Berry'
+          : t === 'sash' ? held === 'Focus Sash' || held === 'Focus Band' || v.ability === 'Sturdy'
+          : berryApplies(held, moveData?.type ?? '', 2)) ? 1 : 0;
+      }
+      out.push({slot: hit.target.slot, raw, kind: 'trigger', note: `${shown.join(', ')} with its partner's ${ev.move}`});
+    }
     return out;
   }
 

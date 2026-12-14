@@ -228,6 +228,15 @@ describe('certainty from logic', () => {
     const inc = computeBeliefs(fmt, b).mons[0]!;
     expect(find(inc.items, 'Sitrus Berry')?.certain).toBe(true);
   });
+
+  it("an item its partner's move set off is pinned too (7 Dec: a Weakness Policy set off by its partner's Rock Tomb)", () => {
+    const b = battleVs(['Incineroar', 'Garchomp']);
+    b.events.push(action(b, 1, opp(1), 'Earthquake', [
+      {target: opp(0), hpBefore: 100, hpAfter: 78, fainted: false, crit: false, triggers: ['wp']},
+    ]));
+    const inc = computeBeliefs(fmt, b).mons[0]!;
+    expect(find(inc.items, 'Weakness Policy')?.certain).toBe(true);
+  });
 });
 
 describe('met before: an earlier battle against the same six (8 Dec)', () => {
