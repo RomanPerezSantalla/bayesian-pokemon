@@ -1,8 +1,8 @@
 import {describe, expect, it} from 'vitest';
 import {cutOut} from './preview';
 import {
-  boxShown, ctcText, fromMargin, gameArea, hpNumber, hpShift, lower, place, REGIONS, samePrint, textLines, textMask, textPrint,
-  type Pixels,
+  boxShown, ctcText, fromMargin, gameArea, hpNumber, hpShift, hpStep, lower, place, REGIONS, samePrint, textLines, textMask,
+  textPrint, type Pixels,
 } from './vision';
 
 /** A frame of one colour, with rectangles painted on it. */
@@ -144,6 +144,42 @@ describe('white text', () => {
     const c = textPrint(textMask(frame(400, 80, [0, 0, 0], [[50, 20, 120, 30, white]])));
     expect(samePrint(a, b)).toBe(true);
     expect(samePrint(a, c)).toBe(false);
+  });
+});
+
+describe("an HP box's number, read where its count stops", () => {
+  // Seven-segment digits and a %, white outlined in dark as the game writes them: "66%" against "56%" (a 6 for a 5: one
+  // stroke; 88% for 38% the same).
+  const white: [number, number, number] = [245, 245, 245];
+  const SEGMENTS: Record<string, string> = {
+    0: 'abcdef', 1: 'bc', 2: 'abdeg', 3: 'abcdg', 4: 'bcfg', 5: 'acdfg', 6: 'acdefg', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg',
+  };
+  const glyph = (ch: string, x: number): [number, number, number, number, [number, number, number]][] => {
+    const [w, h, t, y] = [14, 26, 3, 7];
+    if (ch === '%') return [[x, y, 5, 5, white], [x + 9, y + h - 5, 5, 5, white], ...[0, 1, 2, 3].map(i => [x + 10 - 3 * i, y + 4 + 5 * i, 3, 5, white] as [number, number, number, number, [number, number, number]])];
+    const at: Record<string, [number, number, number, number]> = {
+      a: [x, y, w, t], b: [x + w - t, y, t, h / 2], c: [x + w - t, y + h / 2, t, h / 2], d: [x, y + h - t, w, t],
+      e: [x, y + h / 2, t, h / 2], f: [x, y, t, h / 2], g: [x, y + h / 2 - 1, w, t],
+    };
+    return [...SEGMENTS[ch]].map(sg => [...at[sg], white]);
+  };
+  const print = (text: string) => textPrint(textMask(frame(110, 40, [20, 20, 30], [...text].flatMap((ch, i) => glyph(ch, 8 + 20 * i)))));
+
+  it("a count stopping at a number like the last one read is read (7 Dec: 66% to 56%, never read)", () => {
+    const [p66, p64, p56] = [print('66%'), print('64%'), print('56%')];
+    // The premise: a 5 for a 6 is too little of the print for it to tell them apart.
+    expect(samePrint(p56, p66)).toBe(true);
+    // 66 read; the count runs (64, 56), then holds at 56: read.
+    expect(hpStep(p64, p66, p66, false)).toBe('wait');
+    expect(hpStep(p56, p64, p66, true)).toBe('wait');
+    expect(hpStep(p56, p56, p66, true)).toBe('read');
+  });
+
+  it('a number held still since it was read is not read again; a new box is', () => {
+    const p66 = print('66%');
+    expect(hpStep(p66, p66, p66, false)).toBe('same');
+    expect(hpStep(p66, null, null, false)).toBe('wait');
+    expect(hpStep(p66, p66, null, true)).toBe('read');
   });
 });
 

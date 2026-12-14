@@ -326,6 +326,17 @@ export function samePrint(a: Uint16Array | null, b: Uint16Array | null): boolean
   return diff <= Math.max(8, 0.06 * total);
 }
 
+/**
+ * What an HP box's number this frame calls for, from its print, the frame before's and the last one read: read it
+ * ('read'), keep it to read if the box goes ('wait': it's moving), or nothing ('same'). HP moves as a count, so a number
+ * seen moving since it was read is read where it stops, however like the last one read its print is (7 Dec: 66% to
+ * 56%, a 6 for a 5 too little of the print to tell, never read, and the hit's 10% went into the next move's).
+ */
+export function hpStep(print: Uint16Array, before: Uint16Array | null, read: Uint16Array | null, moved: boolean): 'read' | 'wait' | 'same' {
+  if (!samePrint(print, before)) return 'wait';
+  return moved || !samePrint(print, read) ? 'read' : 'same';
+}
+
 /** The recogniser's input for a line: scaled to `height` (bilinear), BGR, (v / 255 − 0.5) / 0.5, channels first. */
 export function recInput(px: Pixels, box: Rect, height = 48): {data: Float32Array; width: number} {
   const realW = Math.max(1, Math.round((box.w * height) / box.h));

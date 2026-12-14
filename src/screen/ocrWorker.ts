@@ -18,7 +18,7 @@ import {
 } from './preview';
 import {LineTrack, type Read} from './lines';
 import {
-  boxShown, ctcText, fromMargin, gameArea, HP_LOOK, hpNumber, hpShift, lower, MESSAGE_LEFT, place, recInput, REGIONS,
+  boxShown, ctcText, fromMargin, gameArea, HP_LOOK, hpNumber, hpShift, hpStep, lower, MESSAGE_LEFT, place, recInput, REGIONS,
   samePrint, textAmount, textLines, textMask, textPrint, type Mask, type Pixels, type Rect,
 } from './vision';
 
@@ -256,16 +256,14 @@ async function frame(t: number, bmp: ImageBitmap) {
       const vm = textMask(value, edge);
       if (textAmount(vm) < 30 * s * s) continue;
       const print = textPrint(vm);
-      const still = samePrint(print, box.print);
+      const step = hpStep(print, box.print, box.read, !!box.pending);
       box.print = print;
-      if (samePrint(print, box.read)) {
-        box.pending = null;
-      } else if (still) {
+      if (step === 'read') {
         // The number has stopped (HP drains as a count): read.
         items.push(await readHp(side, screen, value, nameStrip));
         box.read = print;
         box.pending = null;
-      } else {
+      } else if (step === 'wait') {
         box.pending = {value, name: nameStrip};
       }
     }
