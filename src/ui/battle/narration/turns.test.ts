@@ -1512,6 +1512,9 @@ describe('words the reader ran together (8 Oct)', () => {
     expect(events('Butit failed!')).toEqual([{kind: 'fail'}]);
     expect(events('The opposing Salamence had its HPrestored.')).toEqual([{kind: 'residual', mon: {side: 'opp', slot: 0}, heal: true}]);
     expect(events('Kimwithdrew Salamence!')).toEqual([expect.objectContaining({kind: 'withdraw', mon: {side: 'opp', slot: 0}})]);
+    // "A" run into the word after it (14 Dec: a crit missed).
+    expect(events('Acritical hit!')).toEqual(events('A critical hit!'));
+    expect(events('Acritical hit!')).toEqual([expect.objectContaining({kind: 'crit'})]);
   });
 
   it('a stat and its change run together: "…\'s Sp. Atkfell!" (5 Dec), "…\'s Attackrose sharply!"', () => {
@@ -2209,5 +2212,93 @@ describe("Stomping Tantrum the turn after its move came to nothing (14 Dec: doub
     const recharging = tantrum(['Charizard used Heat Wave!', 'The opposing Excadrill 80', 'The opposing Metagross 90',
       'The opposing Excadrill must recharge!']);
     expect(recharging.power).toBeUndefined();
+  });
+});
+
+describe("a trap's hurt read before its line (14 Dec: a trapping move's 2% taken as 14%)", () => {
+  it("once the trap's line is told, a lower HP is the turn's end, not the hit", () => {
+    const r = rig({me: [0, 1], opp: [0, 1]});
+    r.read('Incineroar used Fire Spin!', 'The opposing Salamence 98%', "It's not very effective on the opposing Salamence.",
+      'The opposing Salamence became trapped in the fiery vortex!', 'The opposing Salamence 86%',
+      'The opposing Salamence is hurt by Fire Spin!');
+    r.n.commit();
+    const [hit] = turnActions(r.b, 1).find(a => a.move === 'Fire Spin')!.hits;
+    expect(hit).toMatchObject({hpBefore: 100, hpAfter: 98});
+  });
+
+  it("Magma Storm's line too: the HP read after it is the turn's end, its hurt's line read or not (11 Dec: taken as the hit's)", () => {
+    const play = (...end: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Heatran', 'Kingambit', 'Rillaboom', 'Clefable']});
+      r.read('The opposing Heatran used Magma Storm!', 'Charizard 120', "It's not very effective on Charizard.",
+        'Charizard became trapped by swirling magma!', 'Charizard 100', ...end);
+      r.n.commit();
+      expect(r.b.live.mons.me0.bound).toMatchObject({move: 'Magma Storm', by: {side: 'opp', slot: 0}});
+      return turnActions(r.b, 1).find(a => a.move === 'Magma Storm')!.hits[0];
+    };
+    expect(play('Charizard is hurt by Magma Storm!', 'Charizard 100')).toMatchObject({hpAfter: 120});
+    expect(play()).toMatchObject({hpAfter: 120});
+  });
+
+  it("on a later turn: read after the hit's last line, just before the hurt's, it's the hurt (a hit taken as 59%)", () => {
+    const r = rig({me: [0, 1], opp: [0, 1]});
+    r.read('Incineroar used Crunch!', 'The opposing Salamence 40%', "The opposing Salamence's Defense fell!",
+      'The opposing Salamence 27%', 'The opposing Salamence is hurt by Fire Spin!');
+    r.n.commit();
+    const [hit] = turnActions(r.b, 1).find(a => a.move === 'Crunch')!.hits;
+    expect(hit).toMatchObject({hpBefore: 100, hpAfter: 40});
+  });
+
+  it('the hurt that knocks it out is the turn\'s end, not the move', () => {
+    const r = rig({me: [0, 1], opp: [0, 1]});
+    r.read('Incineroar used Fire Fang!', 'The opposing Salamence 10%', "It's not very effective on the opposing Salamence.",
+      'The opposing Salamence 0%', 'The opposing Salamence was hurt by its poisoning!', 'The opposing Salamence fainted!');
+    r.n.commit();
+    const [hit] = turnActions(r.b, 1).find(a => a.move === 'Fire Fang')!.hits;
+    expect(hit).toMatchObject({hpBefore: 100, hpAfter: 10});
+  });
+
+  it('with no line between the hit and its fall, the fall is the hit', () => {
+    const r = rig({me: [0, 1], opp: [0, 1]});
+    r.read('Incineroar used Crunch!', 'The opposing Salamence 60%', 'The opposing Salamence 40%',
+      'The opposing Salamence is hurt by Fire Spin!');
+    r.n.commit();
+    const [hit] = turnActions(r.b, 1).find(a => a.move === 'Crunch')!.hits;
+    expect(hit).toMatchObject({hpBefore: 100, hpAfter: 40});
+  });
+});
+
+describe('White Herb after its own move (14 Dec)', () => {
+  it("undoes that move's drops, which go on the board after it (a Sneasler's Close Combat drops were kept)", () => {
+    const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Sneasler', 'Kingambit', 'Rillaboom', 'Clefable']});
+    r.read('The opposing Sneasler used Close Combat!', `Incineroar ${r.max('me1') - 90}`,
+      "The opposing Sneasler's Defense and Sp. Def fell!", "their Sneasler's White Herb",
+      'The opposing Sneasler returned its stats to normal using its White Herb!');
+    r.n.commit();
+    expect(r.boosts('opp0').def ?? 0).toBe(0);
+    expect(r.boosts('opp0').spd ?? 0).toBe(0);
+  });
+
+  it("undoes the sure drop of a move into it too, the herb read before that move's in (3 Dec: a spread move's Speed drop kept)", () => {
+    const team = parseTeam(`Jolteon @ Magnet
+Ability: Volt Absorb
+- Thunderbolt
+- Protect
+
+Glaceon @ Never-Melt Ice
+Ability: Snow Cloak
+- Icy Wind
+- Protect`);
+    const play = (...lines: string[]) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {team, preview: ['Sneasler', 'Clefable', 'Kingambit', 'Rillaboom']});
+      r.read('Glaceon used Icy Wind!', ...lines);
+      r.n.commit();
+      return [r.boosts('opp0').spe ?? 0, r.boosts('opp1').spe ?? 0];
+    };
+    // Both hit, one line for both drops; the herb's pop-up, then its line.
+    expect(play('The opposing Sneasler 71', 'The opposing Clefable 80', "The opposing Clefable and the opposing Sneasler's Speed fell!",
+      "their Sneasler's White Herb", 'The opposing Sneasler returned its stats to normal using its White Herb!')).toEqual([0, -1]);
+    // Only it hit (its partner protected; a crit), its pop-up missed.
+    expect(play('The opposing Clefable protected itself!', 'A critical hit!', 'The opposing Sneasler 45', "The opposing Sneasler's Speed fell!",
+      'The opposing Sneasler returned its stats to normal using its White Herb!')).toEqual([0, 0]);
   });
 });

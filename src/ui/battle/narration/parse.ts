@@ -59,8 +59,11 @@ export type NarrationEvent =
   | {kind: 'unchanged'; mon: MonRef; stats: BoostID[]}
   /** Weather, terrain, a room, or one side's Tailwind, screens or hazards starting, carrying on or ending. */
   | {kind: 'field'; news: FieldNews}
-  /** End-of-turn damage or healing (sandstorm, burn, poison, Leftovers…): the turn's moves are over. */
-  | {kind: 'residual'; mon?: MonRef; sand?: boolean; heal?: boolean}
+  /**
+   * End-of-turn damage or healing (sandstorm, burn, poison, Leftovers…): the turn's moves are over. `hurt`: it lost HP
+   * (not a perish count, nor an orb's status).
+   */
+  | {kind: 'residual'; mon?: MonRef; sand?: boolean; heal?: boolean; hurt?: boolean}
   /**
    * Held by a binding move, seeded, salt cured: "…has been afflicted with an infestation by…!", "…was seeded!", "…is
    * being salt cured!" (the move being told reached it).
@@ -210,7 +213,7 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['has been afflicted with an infestation', 'trapped'], ['became trapped in the fiery vortex', 'trapped'],
   ['became trapped in the vortex', 'trapped'], ['became trapped by the quicksand', 'trapped'], ['was wrapped by', 'trapped'],
   ['was squeezed by', 'trapped'], ['got trapped by a snap trap', 'trapped'], ['was seeded', 'trapped'],
-  ['is being salt cured', 'trapped'], ['was freed from', 'freed'],
+  ['is being salt cured', 'trapped'], ['became trapped by swirling magma', 'trapped'], ['was freed from', 'freed'],
   // The end of the turn.
   ['buffeted by the sandstorm', 'residual', 'sand'], ['hurt by its burn', 'residual'], ['hurt by its poisoning', 'residual'],
   ['sapped by leech seed', 'residual'], ['is hurt by', 'residual'], ['afflicted by the curse', 'residual'],
@@ -426,12 +429,14 @@ function lineWordsIn(w: string): string[] | null {
 
 /**
  * Words the reader ran together, taken apart: "Butit failed!", "…had its HPrestored." (6 Oct: neither was taken in), a
- * trainer's name run into "withdrew". Only into words the game's lines use: a name stays whole (Moonblast, Overheat).
+ * trainer's name run into "withdrew", "Acritical hit!" (14 Dec: a crit missed, and the KO it made was taken as one
+ * without). Only into words the game's lines use: a name stays whole (Moonblast, Overheat).
  */
 function unmerged(gen: Gen, words: string[]): string[] {
   const out: string[] = [];
   for (const w of words) {
-    const parts = w.length < 4 || isLineWord(w) || isName(gen, w) ? null : lineWordsIn(w);
+    const parts = w.length < 4 || isLineWord(w) || isName(gen, w) ? null
+      : lineWordsIn(w) ?? (w.startsWith('a') && isLineWord(w.slice(1)) ? ['a', w.slice(1)] : null);
     const tail = parts ? undefined : AFTER_A_NAME.find(t => w.length >= t.length + 2 && w.endsWith(t) && !isName(gen, w));
     if (parts) out.push(...parts);
     else if (tail) out.push(w.slice(0, -tail.length), tail);
@@ -735,7 +740,8 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           i = words.length;
           break;
         case 'residual': {
-          out.push({kind: 'residual', mon: last, sand: ph.extra === 'sand' || undefined, heal: ph.extra === 'heal' || undefined});
+          const hurt = (!ph.extra || ph.extra === 'sand') && words[start] !== 'perish';
+          out.push({kind: 'residual', mon: last, sand: ph.extra === 'sand' || undefined, heal: ph.extra === 'heal' || undefined, hurt: hurt || undefined});
           if (ph.extra && ph.extra !== 'sand' && ph.extra !== 'heal') out.push({kind: 'status', mon: last, status: ph.extra as Status});
           // "…'s perish count fell to 2!", "…is hurt by Fire Spin!"
           const n = words[start] === 'perish' ? numberAt(words, i) : null;

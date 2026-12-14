@@ -72,6 +72,10 @@ interface Row {
   sub?: boolean;
   /** Hit through its Protect all the same (Piercing Drill): for part of the damage, so no evidence. */
   pierced?: boolean;
+  /** Its HP read, then the move's trap line ("…has been afflicted with an infestation…!"): the hit is over. */
+  settled?: boolean;
+  /** Where it was at when the last line came (one written out after the hit's fall): see 'residual'. */
+  atLine?: {value?: number; fainted?: boolean};
 }
 
 /** Moves that protect the user from others' moves for the turn. */
@@ -634,7 +638,9 @@ export class Narrator {
   private one(ev: NarrationEvent): (string | null)[] {
     // A Trick's lines are over once a move or the turn's end comes: what each holds now goes on the board first.
     const settled = ev.kind === 'use' || ev.kind === 'endTurn' ? this.closeSwap() : [];
-    return [...settled, ...this.take(ev)];
+    const out = [...settled, ...this.take(ev)];
+    if (ev.kind !== 'hp' && this.draft) for (const r of this.draft.rows) r.atLine = {value: r.value, fainted: r.fainted};
+    return out;
   }
 
   private take(ev: NarrationEvent): (string | null)[] {
@@ -724,6 +730,9 @@ export class Narrator {
         if (!row || (hitAnother && !row.said)) return this.reading(ref, ev.value);
         // Its HP read though the move missed it or it protected itself: unchanged, and no damage.
         if (row.missed) return [];
+        // Lower once its trap's line is told: the trap's hurt at the turn's end, read before that line (14 Dec: a
+        // trapping move's 2% taken as 14%), which the turn's end deals.
+        if (row.settled && row.value !== undefined && ev.value < row.value) return [];
         if (row.triggers.includes('sitrus')) {
           // Said after its Sitrus Berry: what it settled on once healed. Said again after that: the same hit.
           if (row.value !== undefined) return [];
@@ -1033,7 +1042,7 @@ export class Narrator {
         // The move being told reached it: logging it holds it (MonCondition.bound, seeded, salted).
         const d = this.draft;
         const row = d && ev.mon ? this.row(d, ev.mon) : null;
-        if (row && !row.missed) row.said = true;
+        if (row && !row.missed) Object.assign(row, {said: true, ...(row.value !== undefined ? {settled: true} : {})});
         return [];
       }
       case 'freed': {
@@ -1057,6 +1066,13 @@ export class Narrator {
         if (ev.heal && berry && d && ev.mon && (sameMon(d.actor, ev.mon) || d.rows.some(r => r.said && sameMon(r.ref, ev.mon!)))) {
           this.about = ev.mon;
           return [];
+        }
+        // A hurt's line comes once written out, its fall shown before it: one read since the move's last line, of one
+        // the move hit, is this hurt, not the move (14 Dec: a hit taken as 59% with a trap's 13% in it).
+        const row = ev.hurt && ev.mon && d ? d.rows.find(r => sameMon(r.ref, ev.mon!)) : undefined;
+        const was = row?.atLine;
+        if (row && was?.value !== undefined && (row.fainted || (row.value ?? 0) < was.value)) {
+          Object.assign(row, {value: was.value, fainted: was.fainted});
         }
         const notes = this.endPhase();
         this.about = ev.mon;
@@ -1920,10 +1936,23 @@ export class Narrator {
       const row = d && !d.status ? d.rows.find(r => sameMon(r.ref, mon)) : undefined;
       if (d && row && !row.reaction && this.drops(d, row)) {
         row.reaction = 'White Herb';
+        // Logged, the move's drop and the herb's undoing of it net to nothing, so the game's "…fell!" looks like a drop
+        // logging missed and is made after all: once the move's in, each stage it lowered goes back to 0 (3 Dec: a
+        // Speed drop kept on a Sneasler, its herb shown before the move was logged).
+        const c = b.live.mons[monKey(mon)];
+        const drop: Boosts = {...Object.assign({}, ...(moveFx(d.move).sec ?? []).filter(s => s.ch >= 100 && s.b).map(s => s.b)), ...row.boosts};
+        for (const stat of STAGES) {
+          if ((c?.boosts[stat] ?? 0) + (drop[stat] ?? 0) < 0) this.edit({kind: 'stage', key: monKey(mon), stat, value: 0});
+        }
         return {notes: [], onHit: true};
       }
+      // Its own move's drops (Close Combat, Draco Meteor…) go on the board once that move is logged, after this: those
+      // too (14 Dec: a Sneasler's were kept, and a move into it after taken as impossible).
       const c = b.live.mons[monKey(mon)];
-      for (const [stat, v] of entries(c?.boosts ?? {})) if (v < 0) this.edit({kind: 'stage', key: monKey(mon), stat, value: 0});
+      const own = d && sameMon(d.actor, mon) ? moveFx(d.move).sb ?? {} : {};
+      for (const stat of STAGES) {
+        if ((c?.boosts[stat] ?? 0) + (own[stat] ?? 0) < 0) this.edit({kind: 'stage', key: monKey(mon), stat, value: 0});
+      }
     }
     if (d) {
       if (item === 'Life Orb' && (!mon || sameMon(mon, d.actor))) {
