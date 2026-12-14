@@ -92,10 +92,13 @@ export function readingEvents(b: Battle, gen: Gen, mons: NarratorIO['mons'], r: 
       const mon = hpOwner(b, r);
       return mon && r.value !== null ? [{kind: 'hp', mon, value: r.value}] : [];
     }
-    case 'command': {
-      // The moves being chosen: the turn's over; its first field timer, the game's own count (messages.ts fieldTimer).
-      const timer = r.field ? fieldTimer(r.field) : null;
-      return [{kind: 'endTurn'}, ...(timer ? [{kind: 'timer' as const, timer}] : [])];
+    case 'command':
+      // The moves being chosen: the turn's over.
+      return [{kind: 'endTurn'}];
+    case 'timer': {
+      // One of the field's timers as the move-select screen shows them, in turn: the game's own count (messages.ts).
+      const timer = fieldTimer(r.text, b.live.field);
+      return timer ? [{kind: 'timer', timer}] : [];
     }
     case 'preview':
     case 'looks':

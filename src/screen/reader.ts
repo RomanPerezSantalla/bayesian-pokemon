@@ -166,7 +166,8 @@ export function describe(r: Reading): string {
     case 'message': return r.text;
     case 'popup': return `${r.side === 'opp' ? 'their ' : ''}${r.text}`;
     case 'hp': return `${r.name || '?'} ${r.value ?? r.raw}${r.side === 'opp' ? '%' : ''}`;
-    case 'command': return `choosing moves${r.field ? ` (${r.field})` : ''}`;
+    case 'command': return 'choosing moves';
+    case 'timer': return `field timer (${r.text})`;
     case 'looks': return `team preview looked at (${r.theirs.length} of theirs, ${r.ours.filter(Boolean).length} of yours)`;
     case 'details': return `team “${r.team}” (${r.tab === 'moves' ? 'Moves & More' : 'Stats'}): ${r.cards.map(c => c.name || '?').join(', ')}`;
     case 'preview': {

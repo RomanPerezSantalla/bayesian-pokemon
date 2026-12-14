@@ -29,8 +29,10 @@ export type Reading =
   | {kind: 'popup'; side: Side; text: string}
   /** An HP box, `screen` 0 the left one: the name in it, and the number (theirs %, yours HP). */
   | {kind: 'hp'; side: Side; screen: number; name: string; value: number | null; raw: string}
-  /** Moves being chosen for the next turn; the field's timers as shown then. */
-  | {kind: 'command'; field: string}
+  /** Moves being chosen for the next turn. */
+  | {kind: 'command'}
+  /** One of the field's timers, as the move-select screen shows it ("Grassy Terrain 4/5"): each in turn. */
+  | {kind: 'timer'; text: string}
   /**
    * Team preview: each of their six's likeliest species, best first; the header ("Ranked Battles Double Battle"); and
    * on our side, the names (choosing) or, standing by, each one's number once picked (null: not brought) and its type
@@ -146,6 +148,12 @@ let areaNew = false;
 const sameArea = (a: Rect, b: Rect) => Math.abs(a.x - b.x) <= 3 && Math.abs(a.y - b.y) <= 3 && Math.abs(a.w - b.w) <= 4 && Math.abs(a.h - b.h) <= 4;
 /** The move-select screen is showing (it was reported when it came up). */
 let choosing = false;
+/** The turn's moves being picked: from the move-select screen coming up till the turn's first line. */
+let picking = false;
+/** When the field's box last showed something, while picking. */
+let fieldAt = 0;
+/** The field timers read while picking, by their print: each read once. */
+let timersRead: Uint16Array[] = [];
 /** The names in the HP boxes, as read, by where they're shown: read again only when the name strip changes. */
 const names = new Map<string, {print: Uint16Array; text: string}>();
 /** Each HP box up: its number as last seen and as last read, and what it showed while still changing. */
@@ -298,8 +306,31 @@ async function frame(t: number, bmp: ImageBitmap) {
     const text = (await readEach(mt, linesOf(tm).slice(0, 1))).map(r => r.text).join(' ');
     if (/move\s*time/i.test(text)) {
       choosing = true;
-      const field = grab(REGIONS.field);
-      items.push({kind: 'command', field: (await readEach(field, linesOf(textMask(field, edge)).slice(0, 1))).map(r => r.text).join(' ')});
+      if (!picking) timersRead = [];
+      picking = true;
+      fieldAt = t;
+      items.push({kind: 'command'});
+    }
+  }
+  // The field's timers while the moves are picked: till the turn's first line, or the move-select screen and its box
+  // both gone a while (waiting on theirs). The box shows them one at a time, a few seconds each, in turn (14 Dec: the
+  // weather, then the terrain, then a screen), on the target screen too (no move time there): each read once it has
+  // come up and held still. Only the first was read till then, as the screen came up (and often still coming in:
+  // "Harsh Sunlight", no count), and the others' counts never put right: a turn the log took one too many for left
+  // the terrain ending a turn early.
+  if (picking && (messages.length || t - fieldAt > 3000)) {
+    picking = false;
+    fresh('field', null);
+  }
+  if (picking) {
+    const field = grab(REGIONS.field);
+    const fm = textMask(field, edge);
+    const print = textAmount(fm) < 60 * s * s ? null : textPrint(fm);
+    if (print || choosing) fieldAt = t;
+    if (fresh('field', print) && print && !timersRead.some(p => samePrint(p, print))) {
+      timersRead.push(print);
+      const text = (await readEach(field, linesOf(fm).slice(0, 1))).map(r => r.text).join(' ');
+      if (text) items.push({kind: 'timer', text});
     }
   }
   post({type: 'read', t, items, ms: Math.round(performance.now() - t0), ...(areaNew ? {area: a} : {})});

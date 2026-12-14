@@ -8,7 +8,7 @@
  */
 import type {BoostID} from '../../../data/dex';
 import type {Boosts, FieldCondition, SideID, Terrain, Weather} from '../../../engine/types';
-import {squash} from './text';
+import {similarity, squash} from './text';
 
 export type SideNews = 'tailwind' | 'reflect' | 'lightScreen' | 'auroraVeil' | 'stealthRock' | 'spikes' | 'toxicSpikes' | 'stickyWeb';
 
@@ -24,7 +24,7 @@ const terrain = (value: Terrain | null): FieldNews => ({what: 'terrain', value})
 const room = (what: 'trickRoom' | 'magicRoom' | 'wonderRoom' | 'gravity', value: boolean): FieldNews => ({what, value});
 const side = (what: SideNews, value: boolean): FieldNews => ({what, value});
 
-/** The move-select screen's first field timer, as read ("Grassy Terrain4/5", "TrickRoom3/5", "Reflect:4/8"). */
+/** One of the field timers the move-select screen shows, as read ("Grassy Terrain4/5", "TrickRoom3/5", "Reflect:4/8"). */
 export interface FieldTimer {
   /** The field's own (a weather, a terrain, a room): as news; its timer's key is its `what`. */
   news?: FieldNews;
@@ -47,15 +47,35 @@ const TIMED: Record<string, [FieldNews | SideNews, string]> = {
   auroraveil: ['auroraVeil', 'Aurora Veil'], tailwind: ['tailwind', 'Tailwind'],
 };
 
-/** A field timer read off the move-select screen, if it's one ("Harsh Sunlight4", its total unread, isn't). */
-export function fieldTimer(text: string): FieldTimer | null {
-  const m = /^(.*?)[\s:]*(\d)\s*\/\s*(\d)\s*$/.exec(text.trim());
-  const timed = m ? TIMED[squash(m[1])] : undefined;
-  if (!m || !timed) return null;
+/**
+ * A field timer read off the move-select screen, if it's one ("Harsh Sunlight4", its total unread, isn't). What of the
+ * crowd behind the box was read can come between the name and the count ("Grassy TerrainH4/5", "Snow14/5"), and a mark
+ * after it ("Reflect7/8."): a third of the box's readings went untaken so, up to 14 Dec. A name read a letter or two
+ * wrong ("Pchic Terrain", "Sow") is taken only for one of what's up (`up`: the log's field), never to put one up.
+ */
+export function fieldTimer(text: string, up?: FieldCondition): FieldTimer | null {
+  const m = /^(.*?)(\d)\s*\/\s*(\d)\W*$/.exec(text.trim());
+  if (!m) return null;
   const [left, total] = [Number(m[2]), Number(m[3])];
   if (![4, 5, 8].includes(total) || left < 1 || left > total) return null;
-  const [what, label] = timed;
+  const letters = squash(m[1]).replace(/[^a-z]/g, '');
+  const key = Object.keys(TIMED).find(k => letters.startsWith(k)) ?? (up ? nearOneUp(letters, up) : undefined);
+  if (!key) return null;
+  const [what, label] = TIMED[key];
   return typeof what === 'string' ? {side: what, label, left, total} : {news: what, label, left, total};
+}
+
+/** The timer of one of what's up that these letters are, read a letter or two wrong: the likest, if clearly. */
+function nearOneUp(letters: string, up: FieldCondition): string | undefined {
+  if (letters.length < 3) return undefined;
+  const on = (v: unknown) => (typeof v === 'number' ? v > 0 : !!v);
+  const scored = Object.entries(TIMED)
+    .filter(([, [what]]) => (typeof what === 'string' ? on(up.me[what]) || on(up.opp[what]) : fieldAgrees(up, what)))
+    // Against the letters' start: the scene behind can be read after the name.
+    .map(([key]) => ({key, score: Math.max(...[-2, -1, 0, 1, 2].map(d => similarity(key, letters.slice(0, key.length + d))))}))
+    .sort((a, b) => b.score - a.score);
+  const [best, next] = scored;
+  return best && best.score >= 0.7 && !(next && next.score > best.score - 0.1) ? best.key : undefined;
 }
 
 /** Where the line names whose side it is: "…blowing on the opposing side!" after, "Your side's Reflect wore off!" before. */

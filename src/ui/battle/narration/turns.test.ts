@@ -1482,7 +1482,8 @@ describe('screens, weather and terrain that may last 8 turns (6 Oct)', () => {
 
   it('…and shown on the move-select screen as 5 turns of 5: no Damp Rock (8 Dec: kept at 32%, the maybe dropped)', () => {
     const r = rig({me: [0, 1], opp: [null, null]}, {preview: ['Pelipper', 'Archaludon', 'Sableye', 'Sneasler']});
-    const select = (field: string) => r.n.feed(readingEvents(r.b, gen, () => undefined, {kind: 'command', field}));
+    const select = (text: string) => [{kind: 'command'} as const, {kind: 'timer', text} as const]
+      .flatMap(reading => r.n.feed(readingEvents(r.b, gen, () => undefined, reading)));
     r.read('Kim sent out Pelipper and Archaludon!', "Pelipper's Drizzle", 'It started to rain!');
     select('Rain5/5');
     select('Rain5/5');
@@ -1845,14 +1846,15 @@ describe('the 3–5 Dec games (review, 6 Dec)', () => {
     expect(r.notes.some(n => /tap which one/.test(n ?? ''))).toBe(false);
   });
 
-  it("the move-select screen's first field timer puts the log's right: up if missed, turns left, of how many", () => {
+  it("the move-select screen's field timers put the log's right: up if missed, turns left, of how many", () => {
     expect(fieldTimer('Grassy Terrain4/5')).toEqual({news: {what: 'terrain', value: 'Grassy'}, label: 'Grassy Terrain', left: 4, total: 5});
     expect(fieldTimer('TrickRoom3/5')).toMatchObject({news: {what: 'trickRoom', value: true}, left: 3, total: 5});
     expect(fieldTimer('Reflect:4/8')).toMatchObject({side: 'reflect', left: 4, total: 8});
     expect(fieldTimer('Harsh Sunlight4')).toBeNull();
     expect(fieldTimer('Harsh Sunlight')).toBeNull();
     const r = rig({me: [3, 1], opp: [0, 1]});
-    const select = (field: string) => r.notes.push(...(r.n.feed(readingEvents(r.b, gen, () => undefined, {kind: 'command', field})) as string[]));
+    const select = (text: string) => [{kind: 'command'} as const, {kind: 'timer', text} as const]
+      .forEach(reading => r.notes.push(...(r.n.feed(readingEvents(r.b, gen, () => undefined, reading)) as string[])));
     r.read('Metagross used Trick Room!', 'Metagross twisted the dimensions!');
     select('TrickRoom4/5');
     expect(r.b.live.field.turns?.trickRoom).toBe(4);
@@ -2368,5 +2370,29 @@ describe('leads read wrong (14 Dec evening: the first turn split in two, every t
     r.n.feed([{kind: 'endTurn'}]);
     expect(r.b.turn).toBe(2);
     expect(r.b.live.field.turns?.['opp.tailwind']).toBe(3);
+  });
+});
+
+describe('the field timers the move-select screen shows in turn (14 Dec evening: a terrain gone from the board a turn early)', () => {
+  it("every timer the box shows, each in its turn, read past the crowd behind it; a name read a letter wrong only for what's up", () => {
+    expect(fieldTimer('Grassy TerrainH4/5')).toMatchObject({news: {what: 'terrain', value: 'Grassy'}, left: 4, total: 5});
+    expect(fieldTimer('Snow14/5')).toMatchObject({news: {what: 'weather', value: 'Snow'}, left: 4, total: 5});
+    expect(fieldTimer('Reflect7/8.')).toMatchObject({side: 'reflect', left: 7, total: 8});
+    expect(fieldTimer('Stealth Rock')).toBeNull();
+    const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Incineroar', 'Whimsicott', 'Primarina', 'Rillaboom']});
+    r.read('Grass grew to cover the battlefield!', 'It started to snow!');
+    expect(fieldTimer('Pchic Terrain3/5', r.b.live.field)).toBeNull();
+    expect(fieldTimer('Sow3/5', r.b.live.field)).toMatchObject({news: {what: 'weather', value: 'Snow'}, left: 3});
+    expect(fieldTimer('Gass Terrain3/5', r.b.live.field)).toMatchObject({news: {what: 'terrain', value: 'Grassy'}, left: 3});
+    // A turn too many taken (the first split in two): both put right at the next move-select screen, each as it shows.
+    r.read('Charizard used Protect!');
+    r.n.feed([{kind: 'endTurn'}]);
+    r.read('Charizard used Protect!');
+    r.n.feed([{kind: 'endTurn'}]);
+    expect([r.b.live.field.turns?.weather, r.b.live.field.turns?.terrain]).toEqual([3, 3]);
+    for (const reading of [{kind: 'command'}, {kind: 'timer', text: 'Snow4/5'}, {kind: 'timer', text: 'Grassy Terrainwwww wwwww w4/5'}] as const) {
+      r.n.feed(readingEvents(r.b, gen, () => undefined, reading));
+    }
+    expect([r.b.live.field.turns?.weather, r.b.live.field.turns?.terrain]).toEqual([4, 4]);
   });
 });
