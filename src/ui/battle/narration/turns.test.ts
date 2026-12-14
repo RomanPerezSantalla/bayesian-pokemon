@@ -1120,6 +1120,35 @@ Modest Nature
     expect(r.boosts('me2')).toEqual({atk: 1, spe: 1});
   });
 
+  it('Psych Up on an ally with one foe left: the ally named is its target, and nothing of the foe is copied', () => {
+    const team = parseTeam(`Jolteon @ Magnet
+Ability: Volt Absorb
+- Thunderbolt
+- Protect
+
+Glaceon @ Never-Melt Ice
+Ability: Snow Cloak
+- Icy Wind
+- Protect
+
+Espeon @ Light Clay
+Ability: Magic Bounce
+- Psychic
+- Psych Up
+
+Sylveon @ Pixie Plate
+Ability: Pixilate
+- Hyper Voice
+- Calm Mind`);
+    const r = rig({me: [3, 2], opp: [1, null]}, {team, preview: THEIRS5});
+    r.read('The opposing Baxcalibur used Dragon Dance!', "The opposing Baxcalibur's Attack and Speed rose!");
+    r.read('Sylveon used Calm Mind!', "Sylveon's Sp. Atk and Sp. Def rose!");
+    r.read('Espeon used Psych Up!', "Espeon copied Sylveon's stat changes!");
+    r.n.commit();
+    expect(r.boosts('me2')).toEqual({spa: 1, spd: 1});
+    expect(turnActions(r.b).find(a => a.move === 'Psych Up')?.targetRefs).toEqual([{side: 'me', slot: 3}]);
+  });
+
   it('Glaive Rush: its user takes double damage until it moves again', () => {
     const r = live({me: [0, 2], opp: [1, 0]});
     r.read('The opposing Baxcalibur used Glaive Rush on Araquanid!', 'Araquanid 80');

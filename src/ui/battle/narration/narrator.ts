@@ -910,8 +910,14 @@ export class Narrator {
         }
         return this.stat(ev.mon, ev.boosts, ev.limit);
       }
-      case 'copyBoosts':
+      case 'copyBoosts': {
+        // Psych Up: the one it copied is the one it was used on, an ally as often as a foe. Unsaid, a lone foe would
+        // stand as its target, and that foe's stages be copied too (14 Dec: its −2 Attack over the ally's rises).
+        const d = this.draft;
+        const row = d && !ev.invert && sameMon(d.actor, ev.mon) && toID(d.move) === 'psychup' ? this.row(d, ev.from) : null;
+        if (row) row.said = true;
         return this.copyBoosts(ev.mon, ev.from, ev.invert);
+      }
       case 'outOfTurn':
         // After You, Quash, Instruct: its move this turn goes where they put it, so it says nothing of its Speed.
         this.placed.add(monKey(ev.mon));
