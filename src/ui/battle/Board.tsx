@@ -1,8 +1,9 @@
 import {Fragment, useState} from 'react';
-import {move as dexMove, STAT_LABELS, toID, type Gen, type StatID} from '../../data/dex';
+import {isDamagingMove, move as dexMove, STAT_LABELS, toID, type Gen, type StatID} from '../../data/dex';
 import type {FormatData} from '../../data/format';
-import {myBenchOf} from '../../engine/battle';
+import {myBenchOf, myPlaceToFill} from '../../engine/battle';
 import {megaFormeOf, preMegaSpecies} from '../../engine/likelihood';
+import {DAMAGE_NOT_FROM_STATS} from '../../engine/moves';
 import type {DamageMatchup} from '../../engine/predict';
 import {entryChange, entryEffect, inCommand, maxHPOf, myAbilityNow, myEntrySwitches} from '../../engine/state';
 import type {Battle} from '../../engine/types';
@@ -151,6 +152,10 @@ interface Row {
   hh?: HHSwitch;
   /** Its hits count its partner's Helping Hand (×1.5). */
   helped?: boolean;
+  /** Yours on the bench, coming in for one that fainted: its hits on the next turn, when it moves. */
+  back?: boolean;
+  /** Its hits from the battle as it was a moment ago (the new ones are coming). */
+  stale?: boolean;
 }
 
 const labelOf = (r: DamageMatchup) => r.label ?? r.move;
@@ -276,12 +281,15 @@ function Grid({gen, side, cols, rows, sel, onSel, labelOf: chosen, onVariant, co
           const label = chosen(r);
           return (
             <Fragment key={r.key}>
-              {r.first && i > 0 && <div className="bgap" />}
+              {/* Yours on the bench, once: under a line that says so. */}
+              {r.back && !rows[i - 1]?.back ? (
+                <div className="bgap back" title="Its hits next turn, if it comes in for the one that fainted">bench, if it comes in</div>
+              ) : r.first && i > 0 && <div className="bgap" />}
               <RowHead gen={gen} r={r} label={label} onVariant={l => onVariant(r, l)} />
               {cols.map(c => {
                 const hit = c.hit(r, label);
                 const key = `${side}|${r.key}|${c.key}`;
-                return <Cell key={c.key} r={hit} hp={hit?.hp ?? c.hp} sel={sel === key} stale={c.stale} was={hit ? wasOf?.(r, label, c) : undefined}
+                return <Cell key={c.key} r={hit} hp={hit?.hp ?? c.hp} sel={sel === key} stale={c.stale || r.stale} was={hit ? wasOf?.(r, label, c) : undefined}
                   onClick={() => onSel(sel === key ? null : key)} />;
               })}
             </Fragment>
@@ -299,6 +307,9 @@ function Grid({gen, side, cols, rows, sel, onSel, labelOf: chosen, onVariant, co
  * then, with its damage range: a KO, its chance (the bar), or how many such hits it takes; green yours to land, red
  * theirs. A move whose power the turn decides (Round after its partner's…) has a button for that case. Tap a square
  * for its HP bar. Side by side (the basic view), both grids fit at once.
+ *
+ * A place of yours to fill (one fainted): yours on the bench that may come in for it are rows too, with their hits on
+ * the next turn, when they move (and may Mega Evolve), and the columns of them count that turn too.
  *
  * What if: a switch-in of yours that changes the turn (its weather, terrain or Intimidate), or a Mega that brings a
  * weather or terrain, counted as done; the board is then that turn's (the one coming in there to be hit, not moving),
@@ -334,7 +345,10 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
   const alive = (key: string) => (live.mons[key]?.hp ?? 1) > 0;
   const mine = live.active.me.filter((s): s is number => s !== null && alive(`me${s}`) && !inCommand(live, {side: 'me', slot: s}));
   const theirs = live.active.opp.filter((s): s is number => s !== null && alive(`opp${s}`) && !!result.matchups[s] && !inCommand(live, {side: 'opp', slot: s}));
-  if (!mine.length || !theirs.length) return null;
+  // A place of yours to fill: those on the bench that may come in for it (not those the what-if took out).
+  const filling = myPlaceToFill(view);
+  const back = filling ? myBenchOf(view, fmt.bring).filter(s => !gone.includes(s)) : [];
+  if ((!mine.length && !back.length) || !theirs.length) return null;
   const side = layout === 'side';
   const ctx = stateCtx(fmt, gen, view, result.mons);
   const fresh = switchIns?.reqId === result.reqId;
@@ -395,6 +409,9 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
     const by = hhShown[side];
     return by !== null && by !== undefined && by !== slot && live.active[side].includes(by);
   };
+  /** Yours on the bench that could Mega Evolve once in for one that fainted (the next turn): your side's Mega unused. */
+  const myMegaUsed = Object.entries(live.mons).some(([k, c]) => k.startsWith('me') && c.mega);
+  const canNext = (slot: number) => back.includes(slot) && !myMegaUsed && !!megaFormeOf(gen, battle.myTeam[slot]);
   /** Yours that can still Mega Evolve: counted so or not, and the switch (one Mega a side: counting it uncounts another). */
   const myMegaSwitch = (slot: number): MegaSwitch[] => {
     const on = mu0.myMegas.includes(slot);
@@ -427,11 +444,11 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
     const ability = myAbilityNow(gen, fmt, battle, slot, live);
     return {
       key: `me${slot}`, slot, name: myName(slot),
-      species: on && !cameIn ? mySpecies(slot) : asItIs(slot),
+      species: (on && !cameIn) || canNext(slot) ? mySpecies(slot) : asItIs(slot),
       on, hp: (100 * hp) / max, hpText: `${hp}/${max}`, stale: !on && !fresh, cameIn,
       entry: on ? (cameIn && entryEffect(ability) ? {ability: ability!, p: 1} : undefined) : sw?.entry,
       hit: (row, label) => (on ? find(result.matchups[row.slot]?.theirs, slot, label) : find(sw?.hits, row.slot, label)),
-      mega: on && mu0.myCan.includes(slot) ? myMegaSwitch(slot) : undefined,
+      mega: (on && mu0.myCan.includes(slot)) || canNext(slot) ? myMegaSwitch(slot) : undefined,
       hh: on ? hhOf('me', slot) : undefined,
     };
   };
@@ -446,7 +463,9 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
       key: `opp${slot}`, slot, species, name: spokenName(species), cameIn,
       on, hp, hpText: `${hp}%`, p: cand?.p, seen: cand?.seen, stale: !on && !fresh,
       entry: on ? (cameIn ? theirEntry(slot) : undefined) : sw?.entry,
-      hit: (row, label) => (on ? find(mu?.mine, row.slot, label) : find(sw?.hits, row.slot, label)),
+      hit: (row, label) => (row.back
+        ? (on ? find(switchIns?.fromMine?.[row.slot]?.hits, slot, label) : null)
+        : on ? find(mu?.mine, row.slot, label) : find(sw?.hits, row.slot, label)),
       mega: on ? theirMegaSwitch(slot) : undefined,
       hh: on ? hhOf('opp', slot) : undefined,
     };
@@ -457,8 +476,20 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
   const youCols = [
     ...theirs.map(s => theirCol(s)), ...candidates.filter(c => c.p >= 0.1 && !theirMoved.includes(c.slot)).slice(0, 4).map(c => theirCol(c.slot, c)),
   ];
-  const youRows = rowsOf(mine.filter(s => !idle.includes(s)), s => theirs.flatMap(o => result.matchups[o].mine.filter(h => h.slot === s)), mySpecies)
+  const fieldRows = rowsOf(mine.filter(s => !idle.includes(s)), s => theirs.flatMap(o => result.matchups[o].mine.filter(h => h.slot === s)), mySpecies)
     .map(r => (r.first ? {...r, mega: mu0.myCan.includes(r.slot) ? myMegaSwitch(r.slot) : undefined, hh: hhOf('me', r.slot), helped: isHelped('me', r.slot)} : r));
+  // Those that may fill a place, as they'd hit the next turn; their attacks as their sets have them until that's in.
+  const backRows = back.flatMap(s => {
+    const from = switchIns?.fromMine?.[s];
+    const rows: Row[] = from
+      ? rowsOf([s], () => theirs.flatMap(o => from.hits.filter(h => h.slot === o)), mySpecies)
+      : battle.myTeam[s].moves.filter(m => isDamagingMove(gen, m) && !DAMAGE_NOT_FROM_STATS.has(toID(m)))
+        .map((m, i) => ({key: `${s}|${m}`, slot: s, move: m, variants: [], species: mySpecies(s), first: i === 0}));
+    return rows.map(r => ({
+      ...r, back: true, stale: !!from && !fresh, ...(r.first ? {mega: canNext(s) ? myMegaSwitch(s) : undefined, helped: isHelped('me', s)} : {}),
+    }));
+  });
+  const youRows = [...fieldRows, ...backRows];
 
   // They hit: their likeliest moves into yours on the field and on your bench (not those the what-if took out: they
   // can't come back this turn); the rest a tap away.
@@ -487,7 +518,8 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
   // What-if: each square as it reads without it (the battle's own matchups, and its switch-ins once they're there).
   const plainSwitchIns = fresh ? switchIns?.plain : undefined;
   const before = (grid: 'mine' | 'theirs', row: Row, label: string, c: Col): DamageMatchup | null | undefined => {
-    if (!w) return undefined;
+    // (Not for those that may fill a place: the what-if's turn isn't theirs.)
+    if (!w || row.back) return undefined;
     if (grid === 'mine') {
       return battle.live.active.opp.includes(c.slot) ? find(w.plain[c.slot]?.mine, row.slot, label) : find(plainSwitchIns?.intoTheirs[c.slot]?.hits, row.slot, label);
     }

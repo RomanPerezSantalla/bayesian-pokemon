@@ -85,6 +85,15 @@ export function myPoolOf(battle: Battle, bring = 6): number[] {
   return [...new Set([...(battle.brought ?? battle.myTeam.map((_, i) => i)), ...seen])].sort((a, b) => a - b);
 }
 
+/**
+ * A place of yours one that fainted is still in: one from the bench comes in for it at the turn's end, and moves the
+ * next turn (14 Dec: choosing which, its hits weren't on the board).
+ */
+export function myPlaceToFill(battle: Battle): boolean {
+  const live = battle.live;
+  return live.active.me.some(s => s !== null && (live.mons[`me${s}`]?.hp ?? 1) <= 0);
+}
+
 /** Yours on the bench that could come in this turn (brought, not fainted), while any of yours are on the field. */
 export function myBenchOf(battle: Battle, bring = 6): number[] {
   const live = battle.live;

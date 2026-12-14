@@ -5,10 +5,10 @@ import {getGen} from '../data/dex';
 import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
-import {createBattle} from './battle';
+import {createBattle, myBenchOf, myPlaceToFill} from './battle';
 import {stateCtx} from './ctx';
 import {computeBeliefs} from './posterior';
-import {myMoveInto, oppMoveInto, predictionSnapshot, switchInTurn} from './predict';
+import {myMoveInto, oppMoveInto, predictionSnapshot, replacementTurn, switchInTurn} from './predict';
 import type {Battle} from './types';
 
 const gen = getGen(0);
@@ -147,5 +147,105 @@ describe('yours brought, as far as it is known (28 Nov)', () => {
     b.events = [...b.events, sw(3)];
     expect(myPoolOf(b, 4)).toEqual([1, 2, 3, 4]);
     expect(myBenchOf(b, 4)).toEqual([1, 3]);
+  });
+});
+
+describe('one of yours to fill a place left by one that fainted: its next turn (14 Dec)', () => {
+  const TEAM_Y = parseTeam(`Umbreon @ Leftovers
+Ability: Inner Focus
+- Foul Play
+- Protect
+
+Jolteon @ Magnet
+Ability: Volt Absorb
+- Thunderbolt
+- Protect
+
+Charizard @ Charizardite Y
+Ability: Blaze
+- Heat Wave
+- Air Slash
+
+Arcanine @ Sitrus Berry
+Ability: Intimidate
+- Flare Blitz
+- Extreme Speed`);
+
+  /** Umbreon fainted beside Jolteon this turn (after a move of theirs); Charizard and Arcanine in the back. */
+  function fainted(): Battle {
+    const b = createBattle(fmt, TEAM_Y, ['Garchomp', 'Kingambit', 'Incineroar', 'Abomasnow', 'Gardevoir', 'Gyarados'], 'replacement');
+    b.live.active = {me: [0, 1], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    b.live.mons.me0 = {...b.live.mons.me0, hp: 0};
+    // A move of yours made this turn (Jolteon's, with no hit): this turn's Mega Evolutions are over.
+    b.events = [{
+      kind: 'action', id: 'a1', turn: b.turn, actor: {side: 'me', slot: 1}, move: 'Thunderbolt', hits: [], targets: 1, helpingHand: false,
+      actorTriggers: [], before: structuredClone(b.live), ordered: true,
+    }];
+    return b;
+  }
+  /** Their `opp`, and Charizard's next turn in for Umbreon, its Mega counted or not. */
+  function next(b: Battle, opp: number, mega: boolean) {
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const belief = beliefs[opp]!;
+    const {snap, megaField, myMegas} = predictionSnapshot(gen, b, b.live, belief, true, [], {fmt, others: beliefs});
+    const turn = replacementTurn(stateCtx(fmt, gen, b, beliefs), snap, 2, opp, megaField, mega);
+    return {belief, snap, myMegas, turn};
+  }
+
+  it('a place to fill while one that fainted is still in it, and the back are those that may fill it', () => {
+    const b = fainted();
+    expect(myPlaceToFill(b)).toBe(true);
+    expect(myBenchOf(b, 4)).toEqual([2, 3]);
+    b.live.mons.me0 = {...b.live.mons.me0, hp: 120};
+    expect(myPlaceToFill(b)).toBe(false);
+  });
+
+  it('it comes in where the fainted one was, and its Mega is counted as yours on the bench are, though moves were made this turn', () => {
+    const {turn, myMegas} = next(fainted(), 1, true);
+    expect(myMegas).toContain(2);
+    const s = turn('Defiant', 'Black Glasses');
+    expect(s.active.me).toEqual([2, 1]);
+    expect(s.mons.me2.mega).toBe(true);
+    // Its Mega's Drought, as the turn starts.
+    expect(s.field.weather).toBe('Sun');
+    const off = next(fainted(), 1, false).turn('Defiant', 'Black Glasses');
+    expect(off.mons.me2.mega).toBe(false);
+    expect(off.field.weather).not.toBe('Sun');
+  });
+
+  it("its hits the next turn: Mega Charizard Y's Heat Wave in its sun, far past Charizard's", () => {
+    const b = fainted();
+    const on = next(b, 1, true);
+    const off = next(b, 1, false);
+    const mega = myMoveInto(fmt, gen, b, on.belief, 2, 'Heat Wave', on.snap, {turn: on.turn})!;
+    const plain = myMoveInto(fmt, gen, b, off.belief, 2, 'Heat Wave', off.snap, {turn: off.turn})!;
+    expect(mega.hi / plain.hi).toBeGreaterThan(1.8);
+  });
+
+  it('both of yours fainted, and the one other in the back comes in beside it: its Intimidate, and spread moves hit two', () => {
+    const b = fainted();
+    b.live.mons.me1 = {...b.live.mons.me1, hp: 0};
+    const beliefs = computeBeliefs(fmt, b).mons;
+    const chomp = beliefs[0]!;
+    const {snap, megaField} = predictionSnapshot(gen, b, b.live, chomp, true, [], {fmt, others: beliefs});
+    const ctx = stateCtx(fmt, gen, b, beliefs);
+    const both = replacementTurn(ctx, snap, 2, 0, megaField, true, 3);
+    const alone = replacementTurn(ctx, snap, 3, 0, megaField, false);
+    expect(both('Rough Skin', '').active.me).toEqual([2, 3]);
+    expect(both('Rough Skin', '').mons.opp0.boosts.atk).toBe(-1);
+    // Arcanine alone (Jolteon still down beside it): their Rock Slide all its own; with Charizard in, at two.
+    const pair = replacementTurn(ctx, snap, 3, 0, megaField, false, 2);
+    const slideAlone = oppMoveInto(fmt, gen, b, chomp, 3, 'Rock Slide', snap, {turn: alone})!;
+    const slidePair = oppMoveInto(fmt, gen, b, chomp, 3, 'Rock Slide', snap, {turn: pair})!;
+    expect(slidePair.hi / slideAlone.hi).toBeCloseTo(0.75, 1);
+  });
+
+  it('the Mega switch off for it: neither it nor its sun', () => {
+    const b = fainted();
+    b.megaPlan = {me: null};
+    const {turn, myMegas} = next(b, 1, false);
+    expect(myMegas).not.toContain(2);
+    expect(turn('Defiant', '').field.weather).not.toBe('Sun');
   });
 });

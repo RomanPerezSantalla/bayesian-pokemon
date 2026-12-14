@@ -367,23 +367,29 @@ export interface MoveOpts {
  * the opponent in `assumed` may have: entry hazards on its way in, then its entry ability (weather, terrain,
  * Intimidate and how each takes it), as the live state does a switch. It can't Mega Evolve on its way in. Cases that
  * come out the same are one turn, so the calcs aren't run twice. `megaField`: the weather and terrain this turn's
- * Megas leave (predictionSnapshot), there after any switch: Megas evolve once the switches are made.
+ * Megas leave (predictionSnapshot), there after any switch: Megas evolve once the switches are made. `also`: another
+ * of that side coming in at once, to the next empty place (both of yours fainted, and both in the back come in).
  */
 export function switchInTurn(
-  ctx: StateCtx, snap: Snapshot, side: SideID, slot: number, assumed: number, megaField?: PredictionField['megaField'],
+  ctx: StateCtx, snap: Snapshot, side: SideID, slot: number, assumed: number, megaField?: PredictionField['megaField'], also?: number,
 ): TurnOf {
   const positions = snap.active[side];
-  const position = Math.max(0, positions.findIndex(s => s === null || (snap.mons[`${side}${s}`]?.hp ?? 1) <= 0));
+  const empty = positions.flatMap((s, i) => (s === null || (snap.mons[`${side}${s}`]?.hp ?? 1) <= 0 ? [i] : []));
+  const position = empty[0] ?? 0;
   const base = structuredClone(snap);
-  const key = `${side}${slot}`;
-  base.mons[key] = {...(base.mons[key] ?? defaultCondition(100)), mega: ctx.battle.live.mons[key]?.mega ?? false};
+  for (const x of also === undefined ? [slot] : [slot, also]) {
+    const key = `${side}${x}`;
+    base.mons[key] = {...(base.mons[key] ?? defaultCondition(100)), mega: ctx.battle.live.mons[key]?.mega ?? false};
+  }
   const memo = new Map<string, Snapshot>();
   const alike = new Map<string, Snapshot>();
   return (ability, item) => {
     const k = `${ability}|${item}`;
     let s = memo.get(k);
     if (!s) {
-      const made = applySwitch(assuming(ctx, assumed, ability, item), base, side, position, slot);
+      const a = assuming(ctx, assumed, ability, item);
+      let made = applySwitch(a, base, side, position, slot);
+      if (also !== undefined && empty[1] !== undefined) made = applySwitch(a, made, side, empty[1], also);
       if (megaField) made.field = {...made.field, ...megaField};
       const print = JSON.stringify(made);
       s = alike.get(print) ?? made;
@@ -391,6 +397,37 @@ export function switchInTurn(
       memo.set(k, s);
     }
     return s;
+  };
+}
+
+/**
+ * The next turn with `slot` of yours come in for one that fainted, at this turn's end: as switchInTurn has it (entry
+ * hazards, then its entry ability; with `also`, the other in the back that comes in beside it, both of yours having
+ * fainted), then, if `mega`, its Mega Evolution as that turn starts, before anyone moves (its Mega's stats, type and
+ * ability, and the weather or terrain it brings). Unlike one switched in during a turn, it moves in that turn, and can
+ * Mega Evolve in it.
+ */
+export function replacementTurn(
+  ctx: StateCtx, snap: Snapshot, slot: number, assumed: number, megaField?: PredictionField['megaField'], mega = false, also?: number,
+): TurnOf {
+  const comeIn = switchInTurn(ctx, snap, 'me', slot, assumed, megaField, also);
+  const forme = mega ? megaFormeOf(ctx.gen, ctx.battle.myTeam[slot]) : undefined;
+  if (!forme) return comeIn;
+  const ability = Object.values(ctx.gen.species.get(toID(forme))?.abilities ?? {})[0] as string | undefined;
+  const key = `me${slot}`;
+  const evolved = new Map<Snapshot, Snapshot>();
+  return (a, item) => {
+    const s = comeIn(a, item);
+    let out = evolved.get(s);
+    if (!out) {
+      const c: MonCondition = {...s.mons[key], mega: true};
+      selfBoost(c, ability);
+      out = {...s, mons: {...s.mons, [key]: c}};
+      if (ability && WEATHER_ABILITY[ability]) out.field = {...out.field, weather: WEATHER_ABILITY[ability]};
+      if (ability && TERRAIN_ABILITY[ability]) out.field = {...out.field, terrain: TERRAIN_ABILITY[ability]};
+      evolved.set(s, out);
+    }
+    return out;
   };
 }
 
@@ -610,8 +647,13 @@ export function myMoveInto(
   if (!isDamagingMove(gen, move) || DAMAGE_NOT_FROM_STATS.has(toID(move))) return null;
   const set = battle.myTeam[mySlot];
   const oppCond = snap.mons[`opp${belief.slot}`] ?? defaultCondition(100);
-  // The attacker and field on each turn the hypotheses make (the battle's own, unless one is coming in), built once.
-  type Turn = {id: number; w: number; me: MonCondition; opp: MonCondition; attacker: ReturnType<typeof makePokemon>; field: ReturnType<typeof makeField>};
+  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'me', slot: mySlot}, move, undefined, {side: 'opp', slot: belief.slot});
+  // The attacker, field and move on each turn the hypotheses make (the battle's own, unless one is coming in), built
+  // once; the move's targets as that turn has them (one of yours come in for one that fainted is one more).
+  type Turn = {
+    id: number; w: number; me: MonCondition; opp: MonCondition; attacker: ReturnType<typeof makePokemon>; field: ReturnType<typeof makeField>;
+    mv: Move;
+  };
   const turns = new Map<Snapshot, Turn>();
   const turnOf = (s: Snapshot): Turn => {
     let t = turns.get(s);
@@ -622,14 +664,14 @@ export function myMoveInto(
         // Attacking, an Aegislash is in its Blade forme (Stance Change).
         attacker: makePokemon(gen, mySpec(gen, fmt, set, me), {...me, blade: true}),
         field: makeField(fmt.gameType, s.field, 'me', {charge: me.charged, helpingHand: opts.helpingHand}),
+        mv: makeMove(gen, move, {targets: spreadTargets(gen, fmt, s, {side: 'me', slot: mySlot}, move), bp, hits: opts.hits}),
       };
       turns.set(s, t);
     }
     return t;
   };
   const now = turnOf(snap);
-  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'me', slot: mySlot}, move, undefined, {side: 'opp', slot: belief.slot});
-  const mv = makeMove(gen, move, {targets: spreadTargets(gen, fmt, snap, {side: 'me', slot: mySlot}, move), bp, hits: opts.hits});
+  const mv = now.mv;
   // Items that change nothing here count as one (as in the likelihoods); Focus Sash only shows in whether it's a KO.
   const classes = itemClasses(belief.space, (fi, item) => runCalc(gen, now.attacker,
     makePokemon(gen, reprSpec(fmt, belief.space.formes[fi], oppCond, item), oppCond), mv, now.field), item => item === 'Focus Sash');
@@ -648,9 +690,9 @@ export function myMoveInto(
       // Every true HP that reads as the % on screen is equally possible.
       const candidates = hpCandidates(c.hp, v.stats[0], battle.settings, c.hpEstimated || c.hpUnknown);
       const d = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, c, 0, candidates[Math.floor(candidates.length / 2)]);
-      const res = runCalc(gen, t.attacker, d, mv, t.field, takenTimes(c));
-      const sash = v.has && v.item === 'Focus Sash' && hitsOnce(mv, t.attacker);
-      const sturdy = !sash && sturdyHolds(v.ability, mv, t.attacker);
+      const res = runCalc(gen, t.attacker, d, t.mv, t.field, takenTimes(c));
+      const sash = v.has && v.item === 'Focus Sash' && hitsOnce(t.mv, t.attacker);
+      const sturdy = !sash && sturdyHolds(v.ability, t.mv, t.attacker);
       let k = 0;
       let saved = 0;
       let held = 0;
@@ -661,7 +703,7 @@ export function myMoveInto(
         if (sash) saved += at1;
         if (sturdy) held += at1;
       }
-      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, kind: kindOf(res, mv, d, t.field)};
+      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, kind: kindOf(res, t.mv, d, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);
@@ -814,10 +856,12 @@ export function oppMoveInto(
   if (!isDamagingMove(gen, move) || DAMAGE_NOT_FROM_STATS.has(toID(move))) return null;
   const set = battle.myTeam[mySlot];
   const oppCond = snap.mons[`opp${belief.slot}`] ?? defaultCondition(100);
-  // My Pokémon and the field on each turn the hypotheses make (the battle's own, unless one is coming in), built once.
+  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'opp', slot: belief.slot}, move, undefined, {side: 'me', slot: mySlot});
+  // My Pokémon, the field and the move on each turn the hypotheses make (the battle's own, unless one is coming in),
+  // built once; the move's targets as that turn has them (one of yours come in for one that fainted is one more).
   type Turn = {
     id: number; w: number; me: MonCondition; opp: MonCondition; defender: ReturnType<typeof makePokemon>; max: number; cur: number;
-    sash: boolean; sturdy: boolean; field: ReturnType<typeof makeField>;
+    sash: boolean; sturdy: boolean; field: ReturnType<typeof makeField>; mv: Move;
   };
   const turns = new Map<Snapshot, Turn>();
   const turnOf = (s: Snapshot): Turn => {
@@ -832,14 +876,14 @@ export function oppMoveInto(
         id: turns.size, w: 0, me, opp, defender, max, cur, sash: heldItem(me, set.item) === 'Focus Sash' && cur === max,
         sturdy: defender.hasAbility('Sturdy') && cur === max,
         field: makeField(fmt.gameType, s.field, 'opp', {charge: opp.charged, helpingHand: opts.helpingHand}),
+        mv: makeMove(gen, move, {targets: spreadTargets(gen, fmt, s, {side: 'opp', slot: belief.slot}, move), bp, hits: opts.hits}),
       };
       turns.set(s, t);
     }
     return t;
   };
   const now = turnOf(snap);
-  const bp = opts.power ?? powerFromHistory(gen, battle, {side: 'opp', slot: belief.slot}, move, undefined, {side: 'me', slot: mySlot});
-  const mv = makeMove(gen, move, {targets: spreadTargets(gen, fmt, snap, {side: 'opp', slot: belief.slot}, move), bp, hits: opts.hits});
+  const mv = now.mv;
   const classes = itemClasses(belief.space, (fi, item) => runCalc(gen,
     makePokemon(gen, reprSpec(fmt, belief.space.formes[fi], oppCond, item), {...oppCond, blade: true}), now.defender, mv, now.field), () => false);
   const pool = pooled(fmt, gen, belief, oppCond, move, 'attacker');
@@ -857,16 +901,16 @@ export function oppMoveInto(
     if (!m) {
       const a = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, {...t.opp, blade: true}, 0,
         Math.max(1, Math.round((v.stats[0] * t.opp.hp) / 100)));
-      const res = runCalc(gen, a, t.defender, mv, t.field, takenTimes(t.me));
-      const sash = t.sash && hitsOnce(mv, a);
-      const sturdy = !sash && t.sturdy && sturdyHolds('Sturdy', mv, a);
+      const res = runCalc(gen, a, t.defender, t.mv, t.field, takenTimes(t.me));
+      const sash = t.sash && hitsOnce(t.mv, a);
+      const sturdy = !sash && t.sturdy && sturdyHolds('Sturdy', t.mv, a);
       let k = 0;
       for (const [roll, p] of res.dist) {
         if (roll >= t.cur && !sash && !sturdy) k += p;
         if (roll >= t.cur && sash) sashSaves = true;
         if (roll >= t.cur && sturdy) sturdySaves = true;
       }
-      m = {...rollsOf(res, t.max), ko: k, kind: kindOf(res, mv, t.defender, t.field)};
+      m = {...rollsOf(res, t.max), ko: k, kind: kindOf(res, t.mv, t.defender, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);

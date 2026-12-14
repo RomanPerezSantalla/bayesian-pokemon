@@ -9,14 +9,15 @@
 import type {FormatData} from '../data/format';
 import type {PublishedTeam} from '../data/published';
 import {getGen, isDamagingMove, toID} from '../data/dex';
-import {helpingHandThisTurn, metBefore, myBenchOf, sixKey} from './battle';
+import {helpingHandThisTurn, metBefore, myBenchOf, myPlaceToFill, sixKey} from './battle';
 import {comboMemo, counterSetter, settersOf, type ComboMemo, type PairPlans} from './combo';
 import {stateCtx} from './ctx';
 import {matchupCell, matrixMemo, type MatrixCell, type MatrixMemo} from './matrix';
 import {computeBeliefs, type MonBelief, type MoveBelief} from './posterior';
 import {DOUBLED_IF} from './power';
 import {
-  myMoveInto, oppMoveInto, predictionSnapshot, speedMatchups, speedProfile, switchInTurn, switchOrder, whatIfSnapshot, type AnySwitch, type DamageMatchup, type MegaCount,
+  myMoveInto, oppMoveInto, predictionSnapshot, replacementTurn, speedMatchups, speedProfile, switchInTurn, switchOrder, whatIfSnapshot, type AnySwitch,
+  type DamageMatchup, type MegaCount,
   type MoveOpts, type SpeedMatchup, type SpeedProfile, type TheirSwitch, type TurnOf,
 } from './predict';
 import {entryEffect, myAbilityNow} from './state';
@@ -65,8 +66,13 @@ export interface SwitchIns {
   reqId: number;
   /** Theirs on the bench, each as it comes in: your moves into it (`slot`: your attacker). */
   intoTheirs: Record<number, SwitchIn>;
-  /** Yours on the bench, each as it comes in: their moves into it from each of theirs on the field (`slot`: theirs). */
+  /**
+   * Yours on the bench, each as it comes in: their moves into it from each of theirs on the field (`slot`: theirs). With
+   * a place of yours to fill (one fainted), each as it would come in for it, on the next turn (myReplacement).
+   */
   intoMine: Record<number, SwitchIn>;
+  /** With a place of yours to fill, yours on the bench the same way: its moves into each of theirs on the field (`slot`). */
+  fromMine?: Record<number, SwitchIn>;
   /** Beside a what-if's, the battle's own (to tell what the what-if changes), worked out after them. */
   plain?: {intoTheirs: Record<number, SwitchIn>; intoMine: Record<number, SwitchIn>};
   ms: number;
@@ -251,18 +257,20 @@ function doubledCase(move: string, partnerRounds: boolean): {power: number; note
 }
 
 /**
- * Your moves into it from each of yours on the field, with the cases the battle doesn't show yet: doubled power on
- * what happens earlier this turn (Round after its partner's, Assurance…), Dragon Darts at a side with two out (a dart
- * at each, or both at it).
+ * Your moves into it from each of yours on the field (or `slots`: one to fill a place), with the cases the battle
+ * doesn't show yet: doubled power on what happens earlier this turn (Round after its partner's, Assurance…), Dragon
+ * Darts at a side with two out (a dart at each, or both at it). Not from those come in this turn (`idle`).
  */
-function myHits(battle: Battle, b: MonBelief, live: Snapshot, opts: MoveOpts = {}, idle: readonly number[] = []): Hit[] {
+function myHits(
+  battle: Battle, b: MonBelief, live: Snapshot, opts: MoveOpts = {}, idle: readonly number[] = [], slots = mySlotsOf(battle, live),
+): Hit[] {
   const gen = getGen(fmt!.gen);
   const mineActive = live.active.me.filter((s): s is number => s !== null);
   const doubles = fmt!.gameType === 'doubles';
   // Its partner on the field has Round too: its Round may be the second, at double power.
   const partnerRounds = (slot: number) => doubles && mineActive.some(s => s !== slot && !idle.includes(s) && battle.myTeam[s]?.moves.some(m => toID(m) === 'round'));
   const theirTwo = live.active.opp.filter(s => s !== null).length > 1;
-  return mySlotsOf(battle, live).filter(slot => !idle.includes(slot)).map(slot => [slot, helped(live, 'me', slot, idle) ? {...opts, helpingHand: true} : opts] as const)
+  return slots.filter(slot => !idle.includes(slot)).map(slot => [slot, helped(live, 'me', slot, idle) ? {...opts, helpingHand: true} : opts] as const)
     .flatMap(([slot, opts]) => hits(battle.myTeam[slot].moves.flatMap(m => (
     toID(m) === 'dragondarts' && doubles && theirTwo ? [
       {slot, r: one(myMoveInto(fmt!, gen, battle, b, slot, m, live, {...opts, hits: 1}))},
@@ -347,6 +355,33 @@ function mySwitchIn(battle: Battle, slot: number, all: (MonBelief | null)[]): Sw
   }
   const ability = myAbilityNow(gen, fmt!, battle, slot);
   return {hits: out, entry: ability && changesTurn(ability) ? {ability, p: 1} : undefined};
+}
+
+/**
+ * One of yours on the bench coming in for one that fainted (at the turn's end), on the next turn, when it moves: each of
+ * theirs on the field's moves into it, and its moves into each of them (`slot`: theirs). It may Mega Evolve as that turn
+ * starts: counted as predictions count yours on the bench (as if it came in and did, unless the Mega switch says). Both
+ * of yours fainted with just one other in the back: that one comes in beside it (spread moves hit two, its Intimidate).
+ */
+function myReplacement(battle: Battle, slot: number, all: (MonBelief | null)[]): {into: SwitchIn; from: SwitchIn} {
+  const gen = getGen(fmt!.gen);
+  const ctx = stateCtx(fmt!, gen, battle, all);
+  const places = battle.live.active.me.filter(s => s === null || (battle.live.mons[`me${s}`]?.hp ?? 1) <= 0).length;
+  const others = myBenchOf(battle, fmt!.bring).filter(s => s !== slot);
+  const also = places > 1 && others.length === 1 ? others[0] : undefined;
+  const into: Hit[] = [];
+  const from: Hit[] = [];
+  for (const s of battle.live.active.opp) {
+    const b = s === null ? null : all[s];
+    if (!b || (battle.live.mons[`opp${b.slot}`]?.hp ?? 1) <= 0) continue;
+    const {snap: live, megaField, belief, myMegas} = predictionSnapshot(gen, battle, battle.live, b, true, [], {fmt: fmt!, others: all});
+    const turn = replacementTurn(ctx, live, slot, b.slot, megaField, myMegas.includes(slot), also);
+    into.push(...theirHits(battle, belief ?? b, all, live, [slot], () => turn).map(h => ({slot: b.slot, r: h.r})));
+    from.push(...myHits(battle, belief ?? b, live, {turn}, [], [slot]).map(h => ({slot: b.slot, r: h.r})));
+  }
+  const ability = myAbilityNow(gen, fmt!, battle, slot);
+  const entry = ability && changesTurn(ability) ? {ability, p: 1} : undefined;
+  return {into: {hits: into, entry}, from: {hits: from, entry}};
 }
 
 /** Team preview: none of theirs or yours has come in yet. */
@@ -532,8 +567,15 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     const b = beliefs[slot];
     if (b && !battle.live.active.opp.includes(slot) && !theirsMoved.includes(slot)) jobs.push(() => (out.intoTheirs[slot] = theirSwitchIn(battle, b, beliefs, idle)));
   }
+  // With a place of yours to fill, those that may fill it, on the next turn (their hits too).
+  const filling = myPlaceToFill(battle);
   for (const slot of myBenchOf(battle, fmt.bring)) {
-    if (!gone.includes(slot)) jobs.push(() => (out.intoMine[slot] = mySwitchIn(battle, slot, beliefs)));
+    if (gone.includes(slot)) continue;
+    jobs.push(filling ? () => {
+      const r = myReplacement(battle, slot, beliefs);
+      out.intoMine[slot] = r.into;
+      (out.fromMine ??= {})[slot] = r.from;
+    } : () => (out.intoMine[slot] = mySwitchIn(battle, slot, beliefs)));
   }
   // With a what-if, the battle's own too (what each square read before it): sent again once they're done, so the
   // what-if's own aren't held up for them.
@@ -545,7 +587,10 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
       const b = beliefs[slot];
       if (b && !asIs.live.active.opp.includes(slot)) later.push(() => (plain.intoTheirs[slot] = theirSwitchIn(asIs, b, beliefs)));
     }
-    for (const slot of myBenchOf(asIs, fmt.bring)) later.push(() => (plain.intoMine[slot] = mySwitchIn(asIs, slot, beliefs)));
+    const asIsFilling = myPlaceToFill(asIs);
+    for (const slot of myBenchOf(asIs, fmt.bring)) {
+      later.push(() => (plain.intoMine[slot] = asIsFilling ? myReplacement(asIs, slot, beliefs).into : mySwitchIn(asIs, slot, beliefs)));
+    }
   }
   // Then, at team preview, the matchup matrix and Trick Room's counter (their own messages, as each part's done).
   const matrix = matrixWork(msg.battle, beliefs, reqId);
