@@ -2171,3 +2171,43 @@ Ability: Snow Cloak
     expect(checksOf(r.b, 'entry')).toEqual([[0, null], [1, null]]);
   });
 });
+
+describe("Stomping Tantrum the turn after its move came to nothing (14 Dec: doubled after a miss, the log hadn't it)", () => {
+  const PREVIEW = ['Excadrill', 'Metagross', 'Rillaboom', 'Clefable'];
+  /** Their Excadrill (or Metagross) does something on turn 1, then its Stomping Tantrum hits your Incineroar on turn 2. */
+  const tantrum = (first: string[], by = 'Excadrill') => {
+    const r = rig({me: [0, 1], opp: [0, 1]}, {preview: PREVIEW});
+    r.read(...first, `The opposing ${by} used Stomping Tantrum!`, `Incineroar ${r.max('me1') - 70}`);
+    r.n.commit();
+    const st = turnActions(r.b, 2).find(a => a.move === 'Stomping Tantrum')!;
+    return {r, power: powerFromHistory(gen, r.b, st.actor, st.move, st)};
+  };
+
+  it('a miss is logged, apart from a Protect, and doubles the next one', () => {
+    const {r, power} = tantrum(['The opposing Excadrill used Rock Slide!', 'Charizard avoided the attack!', 'Incineroar avoided the attack!']);
+    expect(turnActions(r.b, 1)[0]).toMatchObject({move: 'Rock Slide', hits: [], missed: [{side: 'me', slot: 0}, {side: 'me', slot: 1}]});
+    expect(power).toBe(150);
+  });
+
+  it("into a Protect it isn't: the next is at its own power", () => {
+    const {r, power} = tantrum(['Incineroar used Protect!', 'Incineroar protected itself!', 'The opposing Excadrill used Iron Head!',
+      'Incineroar protected itself!']);
+    expect(turnActions(r.b, 1)[1]).toMatchObject({move: 'Iron Head', hits: []});
+    expect(turnActions(r.b, 1)[1].missed).toBeUndefined();
+    expect(power).toBeUndefined();
+  });
+
+  it('stopped by the Psychic Terrain it failed: doubled', () => {
+    const {power} = tantrum(['The opposing Metagross used Bullet Punch!', 'Charizard is protected by the Psychic Terrain!'], 'Metagross');
+    expect(power).toBe(150);
+  });
+
+  it("a turn it couldn't move (flinched) is one that came to nothing; recharging isn't", () => {
+    const flinched = tantrum(['Incineroar used Fake Out!', 'The opposing Excadrill 92', 'The opposing Excadrill flinched and couldn\'t move!']);
+    expect(flinched.r.b.events.find(e => e.kind === 'endTurn')).toMatchObject({turn: 1, couldnt: [{side: 'opp', slot: 0}]});
+    expect(flinched.power).toBe(150);
+    const recharging = tantrum(['Charizard used Heat Wave!', 'The opposing Excadrill 80', 'The opposing Metagross 90',
+      'The opposing Excadrill must recharge!']);
+    expect(recharging.power).toBeUndefined();
+  });
+});

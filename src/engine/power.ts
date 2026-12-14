@@ -55,13 +55,15 @@ function turnStart(before: BattleEvent[], turn: number): Snapshot | undefined {
 }
 
 /**
- * It came to nothing: "But it failed!", or none it went for could be affected. Blocked by a Protect isn't that (6 Oct:
- * a Garchomp's Stomping Tantrum the turn after Baneful Bunker stopped one did 78 to Toxapex, 75 power's 73–96, not
- * 150's 143–187), and a miss isn't told apart from a block in the log: neither counts.
+ * It came to nothing: "But it failed!", or none it went for was hit, one at least for the move's own sake (a miss, no
+ * effect, a terrain: `missed`). Blocked by a Protect alone isn't that (6 Oct: a Garchomp's Stomping Tantrum the turn
+ * after Baneful Bunker stopped one did 78 to Toxapex, 75 power's 73–96, not 150's 143–187); missed is (14 Dec: one the
+ * turn after its move missed did 70% or more to a Farigiraf, 75 power's 35–43%, 150's 69–86%).
  */
-function cameToNothing(gen: Gen, e: ActionEvent): boolean {
+function cameToNothing(e: ActionEvent): boolean {
   if (e.failed) return true;
-  return isDamagingMove(gen, e.move) && !e.charged && e.hits.length > 0 && e.hits.every(h => h.noEffect);
+  if (e.charged || e.hits.some(h => !h.noEffect)) return false;
+  return e.hits.length > 0 || !!e.missed?.length;
 }
 
 /**
@@ -99,13 +101,15 @@ export function powerFromHistory(gen: Gen, battle: Battle, actor: MonRef, move: 
     }
     case 'stompingtantrum':
     case 'temperflare': {
-      // Its move the turn before, if it has stayed in since.
-      let last: ActionEvent | undefined;
+      // Its turn the turn before, if it has stayed in since: its move, or it couldn't move (flinched, fully paralyzed,
+      // asleep…, as Showdown has it: none of these games has shown it yet).
+      let last: {turn: number; nothing: boolean} | undefined;
       for (const e of before) {
         if (e.kind === 'switch' && e.side === actor.side && (e.slotIn === actor.slot || e.slotOut === actor.slot)) last = undefined;
-        if (e.kind === 'action' && sameMon(e.actor, actor)) last = e;
+        if (e.kind === 'action' && sameMon(e.actor, actor)) last = {turn: e.turn, nothing: cameToNothing(e)};
+        if (e.kind === 'endTurn' && e.couldnt?.some(r => sameMon(r, actor)) && last?.turn !== e.turn) last = {turn: e.turn, nothing: true};
       }
-      return last && last.turn === turn - 1 && cameToNothing(gen, last) ? base * 2 : undefined;
+      return last && last.turn === turn - 1 && last.nothing ? base * 2 : undefined;
     }
     case 'avalanche':
     case 'revenge': {

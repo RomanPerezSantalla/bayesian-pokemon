@@ -24,8 +24,12 @@ export type NarrationEvent =
   | {kind: 'crit'; mon?: MonRef}
   /** "It's super effective on the opposing Kingambit!" (spread moves): it was hit. */
   | {kind: 'effective'; mon: MonRef}
-  /** It wasn't hit: "…avoided the attack!", "…'s attack missed!", or `shield`: "…protected itself!". */
-  | {kind: 'miss'; mon?: MonRef; shield?: boolean}
+  /**
+   * It wasn't hit: "…avoided the attack!", "…'s attack missed!", or `shield`: "…protected itself!" (`fails`: "…is
+   * protected by the Psychic Terrain!", a terrain or Safeguard, where the move failed). `sub`: "The substitute took
+   * damage for…", hit all the same.
+   */
+  | {kind: 'miss'; mon?: MonRef; shield?: boolean; fails?: boolean; sub?: boolean}
   /** "…couldn't fully protect itself and got hurt!": hit through its Protect (Piercing Drill). */
   | {kind: 'pierced'; mon?: MonRef}
   /** A field timer the move-select screen shows (not from a line). */
@@ -43,9 +47,10 @@ export type NarrationEvent =
   /**
    * Its turn came and it couldn't move: flinched, fully paralyzed, fast asleep, frozen, recharging… `blocked`: "…cannot
    * use Fake Out!", the game's line for a move stopped by the target side's Armor Tail, Dazzling or Queenly Majesty,
-   * after its own "used" line (Taunt's, Gravity's, Imprison's "can't use" come instead of one).
+   * after its own "used" line (Taunt's, Gravity's, Imprison's "can't use" come instead of one). `recharge`: "…must
+   * recharge!", its turn not lost to anything failing (Stomping Tantrum isn't doubled after it).
    */
-  | {kind: 'cant'; mon?: MonRef; status?: Status; flinch?: boolean; blocked?: boolean}
+  | {kind: 'cant'; mon?: MonRef; status?: Status; flinch?: boolean; blocked?: boolean; recharge?: boolean}
   /** Its status ended: "…woke up!", "…'s Lum Berry cured its paralysis!". */
   | {kind: 'cure'; mon?: MonRef}
   /** "…'s Attack rose sharply!": how far each stat went. `limit`: "…won't go any higher!", so it's at ±6. */
@@ -194,7 +199,7 @@ const PHRASES: [string[], Phrase, string?][] = ([
   ['paralyzed', 'status', 'par'], ['fell asleep', 'status', 'slp'], ['was frozen solid', 'status', 'frz'], ['frozen', 'status', 'frz'],
   ['couldnt move because its paralyzed', 'cant', 'par'], ['is fast asleep', 'cant', 'slp'], ['fast asleep', 'cant', 'slp'],
   ['is frozen solid', 'cant', 'frz'],
-  ['flinched and couldnt move', 'cant', 'flinch'], ['flinched', 'cant', 'flinch'], ['must recharge', 'cant'], ['lost its focus and couldnt move', 'cant'],
+  ['flinched and couldnt move', 'cant', 'flinch'], ['flinched', 'cant', 'flinch'], ['must recharge', 'cant', 'recharge'], ['lost its focus and couldnt move', 'cant'],
   ['lost its focus', 'cant'], ['hurt itself in its confusion', 'cant'], ['immobilized by love', 'cant'], ['cant use', 'cant'],
   ['cannot use', 'cant', 'blocked'], ['couldnt move', 'cant'], ['cant move', 'cant'], ['cannot move', 'cant'],
   ['woke up', 'cure'], ['woke it up', 'cure'], ['snap fully awake', 'cure'], ['thawed out', 'cure'], ['defrosted it', 'cure'],
@@ -637,8 +642,9 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           break;
         case 'shield': {
           // "…protected itself!", "…is protected by the Psychic Terrain!", "Wide Guard protected the opposing Rillaboom!"
+          // Stopped by a terrain, Safeguard or an aromatic veil, the move failed there; by a Protect or Wide Guard it didn't.
           if (ph.len > 1 || words[i] === 'by') {
-            if (last) out.push({kind: 'miss', mon: last, shield: true});
+            if (last) out.push({kind: 'miss', mon: last, shield: true, ...(words[i] === 'by' ? {fails: true} : {})});
             break;
           }
           const m = nextMon(i, 3);
@@ -681,7 +687,7 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
           const m = nextMon(i, 3);
           if (m) {
             named(m.ref, m.at + m.len);
-            out.push({kind: 'miss', mon: m.ref});
+            out.push({kind: 'miss', mon: m.ref, sub: true});
           }
           break;
         }
@@ -701,6 +707,7 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
         case 'cant':
           out.push(ph.extra === 'flinch' ? {kind: 'cant', mon: last, flinch: true}
             : ph.extra === 'blocked' ? {kind: 'cant', mon: last, blocked: true}
+            : ph.extra === 'recharge' ? {kind: 'cant', mon: last, recharge: true}
             : {kind: 'cant', mon: last, status: ph.extra as Status | undefined});
           break;
         case 'cure':

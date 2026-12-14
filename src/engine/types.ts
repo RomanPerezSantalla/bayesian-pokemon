@@ -208,6 +208,13 @@ export interface ActionEvent {
   /** The move failed / was blocked (still counts for turn order and move reveal). */
   failed?: boolean;
   /**
+   * Those it went for and didn't reach for its own sake: a miss ("…avoided the attack!"), "But it failed to affect…",
+   * a status that didn't take ("…cannot be poisoned!"), a terrain or Safeguard ("…is protected by the Psychic
+   * Terrain!"). Not those a Protect or Wide Guard stopped, nor a substitute that took it. With none hit, the move came to
+   * nothing (Stomping Tantrum's power doubles the turn after; a Protect's block doesn't do that).
+   */
+  missed?: MonRef[];
+  /**
    * A two-turn move's first turn (Electro Shot outside the rain, Meteor Beam, Fly…): it charged, its stat rise with it,
    * and hit nothing yet. The attack is its move the next turn.
    */
@@ -260,6 +267,11 @@ export interface EndTurnEvent {
   kind: 'endTurn';
   id: string;
   turn: number;
+  /**
+   * Those whose turn came in it and who couldn't move (flinched, fully paralyzed, fast asleep, frozen, hurt in their
+   * confusion…; not one recharging): their move came to nothing, for a Stomping Tantrum the turn after.
+   */
+  couldnt?: MonRef[];
 }
 
 /**

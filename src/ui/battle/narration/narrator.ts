@@ -66,6 +66,10 @@ interface Row {
   said: boolean;
   /** Its own Protect (Detect, Spiky Shield…) earlier this turn stopped the move: nothing more to hear about it. */
   shielded?: boolean;
+  /** Missed, it was a terrain or Safeguard that stopped it ("…is protected by the Psychic Terrain!"): failed there. */
+  fails?: boolean;
+  /** Missed, its substitute took the hit: not failed there. */
+  sub?: boolean;
   /** Hit through its Protect all the same (Piercing Drill): for part of the damage, so no evidence. */
   pierced?: boolean;
 }
@@ -269,6 +273,8 @@ export class Narrator {
   private couldnt = new Map<string, number>();
   /** Of those, the ones fast asleep: Sleep Talk and Snore are their move all the same. */
   private slept = new Set<string>();
+  /** Of those, the ones recharging ("…must recharge!"): no move of theirs came to nothing (Stomping Tantrum). */
+  private recharging = new Set<string>();
   /** The move that called the one being told (Sleep Talk, Copycat), by its user. */
   private calledBy = new Map<string, string>();
   /** The last entry in the log when the narrator last looked: gone means entries were taken back (undo). */
@@ -310,6 +316,7 @@ export class Narrator {
     if (this.anchor && !this.io.battle().events.some(e => e.id === this.anchor)) {
       this.couldnt.clear();
       this.slept.clear();
+      this.recharging.clear();
       this.calledBy.clear();
       this.encored.clear();
       this.placed.clear();
@@ -332,6 +339,18 @@ export class Narrator {
   /** It couldn't move earlier this turn. */
   private couldntNow(ref: MonRef) {
     return this.couldnt.get(monKey(ref)) === this.io.battle().turn;
+  }
+
+  /**
+   * Those whose turn came this turn and who couldn't move, for the turn's end: not one recharging, nor one with a move
+   * logged this turn all the same (Sleep Talk).
+   */
+  private stuckNow(): MonRef[] {
+    const b = this.io.battle();
+    const acted = turnActions(b);
+    return [...this.couldnt].filter(([k, turn]) => turn === b.turn && !this.recharging.has(k))
+      .map(([k]): MonRef => (k.startsWith('opp') ? {side: 'opp', slot: +k.slice(3)} : {side: 'me', slot: +k.slice(2)}))
+      .filter(r => !acted.some(a => sameMon(a.actor, r)));
   }
 
   /**
@@ -417,8 +436,8 @@ export class Narrator {
 
   /** What it knows now, to go back to if the phrase about to be fed is taken back ("scratch that"). */
   save(): NarratorState {
-    const {draft, kept, vacated, quick, pending, explained, sealed, ending, about, couldnt, slept, anchor} = this;
-    return structuredClone({draft, kept, vacated, quick, pending, explained, sealed, ending, about, couldnt, slept, anchor}) as unknown as NarratorState;
+    const {draft, kept, vacated, quick, pending, explained, sealed, ending, about, couldnt, slept, recharging, anchor} = this;
+    return structuredClone({draft, kept, vacated, quick, pending, explained, sealed, ending, about, couldnt, slept, recharging, anchor}) as unknown as NarratorState;
   }
 
   /** Back to what it knew then; whoever takes the phrase back puts the battle back too. */
@@ -555,6 +574,7 @@ export class Narrator {
       said: true,
     }));
     for (const ref of ev.targetRefs ?? []) rows.push({ref, triggers: [], said: true});
+    for (const ref of ev.missed ?? []) if (!rows.some(r => sameMon(r.ref, ref))) rows.push({ref, triggers: [], said: true, missed: true});
     return {
       actor: ev.actor, move: ev.move, spread, status, rows, actorTriggers: [...ev.actorTriggers], actorStatus: ev.actorStatus,
       actorBoosts: ev.actorBoosts, actorHp: ev.actorHpAfter, quick: ev.quick ?? undefined, failed: ev.failed, hitCount: ev.hitCount,
@@ -769,6 +789,8 @@ export class Narrator {
         if (!row) return [];
         delete row.missed;
         delete row.shielded;
+        delete row.fails;
+        delete row.sub;
         Object.assign(row, {said: true, pierced: true});
         this.touch(d!, row);
         return [];
@@ -785,7 +807,10 @@ export class Narrator {
           return [];
         }
         const row = this.row(d, ev.mon);
-        if (row) Object.assign(row, {missed: true, said: true, ...(ev.shield ? {shielded: true} : {})});
+        if (row) {
+          Object.assign(row, {missed: true, said: true, ...(ev.shield ? {shielded: true} : {}), ...(ev.fails ? {fails: true} : {}),
+            ...(ev.sub ? {sub: true} : {})});
+        }
         return [];
       }
       case 'immune': {
@@ -889,6 +914,7 @@ export class Narrator {
         const turned = again ? this.newTurn() : [];
         if (ev.mon) this.couldnt.set(monKey(ev.mon), this.io.battle().turn);
         if (ev.mon && ev.status === 'slp') this.slept.add(monKey(ev.mon));
+        if (ev.mon && ev.recharge) this.recharging.add(monKey(ev.mon));
         this.sealed = true;
         this.about = ev.mon;
         const c = ev.mon ? this.io.battle().live.mons[monKey(ev.mon)] : undefined;
@@ -1143,9 +1169,11 @@ export class Narrator {
         const done = this.commit();
         // The moves being chosen: what came in has shown what it had.
         this.nothingShown();
+        const stuck = this.stuckNow();
         this.pending.clear();
         this.couldnt.clear();
         this.slept.clear();
+        this.recharging.clear();
         this.calledBy.clear();
         this.encored.clear();
         this.placed.clear();
@@ -1156,7 +1184,7 @@ export class Narrator {
         this.ending = true;
         const now = this.io.battle();
         if (!turnActions(now).length) return [done];
-        this.log((bb, c) => endTurn(c, bb));
+        this.log((bb, c) => endTurn(c, bb, stuck));
         return [done, `— end of turn ${now.turn} —`];
       }
     }
@@ -1247,9 +1275,11 @@ export class Narrator {
     const done = this.commit();
     this.ending = true;
     this.sealed = true;
+    const stuck = this.stuckNow();
     this.pending.clear();
     this.couldnt.clear();
     this.slept.clear();
+    this.recharging.clear();
     this.calledBy.clear();
     this.encored.clear();
     this.placed.clear();
@@ -1257,7 +1287,7 @@ export class Narrator {
     this.commander = null;
     const now = this.io.battle();
     if (!turnActions(now).length) return [done];
-    this.log((bb, c) => endTurn(c, bb));
+    this.log((bb, c) => endTurn(c, bb, stuck));
     return [done, `— end of turn ${now.turn} —`];
   }
 
@@ -2055,10 +2085,15 @@ export class Narrator {
     };
     if (d.failed) return {...common, hits: [], targets: 1, targetRefs: [], failed: true};
     if (this.chargeOnly(d)) return {...common, hits: [], targets: 1, targetRefs: [], charged: true};
+    // Those it didn't reach for its own sake (a miss, a terrain): not a Protect's block, nor a substitute's.
+    const unreached = (rs: Row[]) => {
+      const missed = rs.filter(r => r.missed && (!r.shielded || r.fails) && !r.sub).map(r => r.ref);
+      return missed.length ? {missed} : {};
+    };
     if (d.status) {
       const reached = said.filter(r => !r.missed && !r.noEffect).map(r => r.ref);
       const targetRefs = said.length ? reached : d.rows.length === 1 ? [d.rows[0].ref] : [];
-      return {...common, hits: [], targets: 1, targetRefs};
+      return {...common, hits: [], targets: 1, targetRefs, ...unreached(said)};
     }
     // Spread moves hit every target; a single-target move hit the one named, or (none named) any of them.
     const rows = d.spread ? d.rows : said.length ? said : d.rows;
@@ -2067,7 +2102,7 @@ export class Narrator {
       if (landed.length === 1) landed[0].crit = true;
     }
     const hits = rows.filter(r => !r.missed).map(r => this.hit(b, r));
-    return {...common, hits, targets: d.spread ? Math.max(1, d.rows.length) : 1};
+    return {...common, hits, targets: d.spread ? Math.max(1, d.rows.length) : 1, ...unreached(rows)};
   }
 
   private hit(b: Battle, r: Row): HitResult {

@@ -18,8 +18,9 @@ function push(b: Battle, ev: BattleEvent, live: Snapshot, turn = b.turn): Battle
   return {...b, events: [...b.events, {...ev, undo: {live: b.live, turn: b.turn}}], live, turn};
 }
 
-export function endTurn(ctx: StateCtx, b: Battle): Battle {
-  const ev: BattleEvent = {kind: 'endTurn', id: uid(), turn: b.turn};
+/** `couldnt`: those whose turn came and who couldn't move (see EndTurnEvent). */
+export function endTurn(ctx: StateCtx, b: Battle, couldnt: MonRef[] = []): Battle {
+  const ev: BattleEvent = {kind: 'endTurn', id: uid(), turn: b.turn, ...(couldnt.length ? {couldnt} : {})};
   return push(b, ev, applyEndTurn(ctx, b.live), b.turn + 1);
 }
 

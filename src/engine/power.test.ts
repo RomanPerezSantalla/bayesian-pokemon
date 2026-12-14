@@ -94,6 +94,32 @@ describe('base power from the battle so far (6 Oct)', () => {
     expect(powerFromHistory(gen, battle([prev, away, st]), opp(0), 'Stomping Tantrum', st)).toBeUndefined();
   });
 
+  it("Stomping Tantrum: doubled after a miss, or a turn it couldn't move; not after a miss beside a hit (14 Dec)", () => {
+    const b0 = battle();
+    const at = (prev: BattleEvent[], turn = 3) => {
+      const st = act(b0, opp(0), 'Stomping Tantrum', turn, [hit(me(0))]);
+      return powerFromHistory(gen, battle([...prev, st]), opp(0), 'Stomping Tantrum', st);
+    };
+    // Missed (14 Dec: 70% or more to a Farigiraf the turn after a miss, 75 power's 35–43%).
+    expect(at([act(b0, opp(0), 'Stone Edge', 2, [], {missed: [me(1)]})])).toBe(150);
+    // Missed one and hit the other: it didn't come to nothing.
+    expect(at([act(b0, opp(0), 'Rock Slide', 2, [hit(me(1))], {missed: [me(0)]})])).toBeUndefined();
+    // One protected itself and the other avoided it: nothing hit, and not all for a Protect's sake.
+    expect(at([act(b0, opp(0), 'Rock Slide', 2, [], {missed: [me(1)]})])).toBe(150);
+    // A status move that missed.
+    expect(at([act(b0, opp(0), 'Will-O-Wisp', 2, [], {targetRefs: [], missed: [me(0)]})])).toBe(150);
+    // Flinched (a Fake Out): its turn came to nothing; not two turns on, nor once it has been out and back.
+    const flinched: BattleEvent = {kind: 'endTurn', id: uid(), turn: 2, couldnt: [opp(0)]};
+    const fakeOut = act(b0, me(0), 'Fake Out', 2, [hit(opp(0))]);
+    expect(at([fakeOut, flinched])).toBe(150);
+    expect(at([fakeOut, flinched], 4)).toBeUndefined();
+    const out: BattleEvent = {kind: 'switch', id: uid(), turn: 2, side: 'opp', position: 0, slotIn: 2, slotOut: 0};
+    const back: BattleEvent = {kind: 'switch', id: uid(), turn: 2, side: 'opp', position: 0, slotIn: 0, slotOut: 2};
+    expect(at([fakeOut, flinched, out, back])).toBeUndefined();
+    // Asleep, but its Sleep Talk hit: that was its move.
+    expect(at([act(b0, opp(0), 'Sleep Talk', 2, [hit(me(1))]), flinched])).toBeUndefined();
+  });
+
   it('Avalanche once its target has hurt it this turn; Round after its partner\'s this turn', () => {
     const b0 = battle();
     const glide = act(b0, me(0), 'Grassy Glide', 4, [hit(opp(1))]);
