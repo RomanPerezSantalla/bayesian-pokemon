@@ -24,6 +24,11 @@ const NAME_LIKE = 0.6;
 const BOX_SURE = 0.85;
 /** The same text read again this soon, with nothing else read in between, is the same message (a menu was over it). */
 const AGAIN_MS = 5000;
+/**
+ * The rows of a Pokémon's status screen ("Evasiveness ×1.0"), squashed: its last one is where the left HP box of yours is.
+ * 14 Dec: taken by its place for the one out there, it put a fainted one back at 10 HP; 8 battles had an HP from it.
+ */
+const STAT_ROWS = ['attack', 'defense', 'spatk', 'spdef', 'speed', 'accuracy', 'evasiveness'];
 /** What the game's text never says (HP is read from the HP boxes; turns end at the move-select screen). */
 const NOT_FROM_TEXT = new Set<NarrationEvent['kind']>(['hp', 'endTurn', 'order']);
 
@@ -33,7 +38,10 @@ function boxNames(b: Battle, side: SideID, slot: number): string[] {
     .filter((n): n is string => !!n).flatMap(n => [n, n.split('-')[0]]);
 }
 
-/** Whose HP box it is: the name read in it, among that side's Pokémon out, else where it's shown (theirs mirrored). */
+/**
+ * Whose HP box it is: the name read in it, among that side's Pokémon out, else where it's shown (theirs mirrored), unless
+ * the one there has fainted: a name unlike its own doesn't bring it back. None for a status screen's row.
+ */
 export function hpOwner(b: Battle, r: Extract<Reading, {kind: 'hp'}>): MonRef | undefined {
   const side: SideID = r.side;
   const out = b.live.active[side].filter((s): s is number => s !== null);
@@ -45,9 +53,11 @@ export function hpOwner(b: Battle, r: Extract<Reading, {kind: 'hp'}>): MonRef | 
     if (!best || score > best.score) best = {slot, score};
   }
   if (read && best && best.score >= NAME_LIKE) return {side, slot: best.slot};
+  if (STAT_ROWS.some(row => similarity(read, row) >= BOX_SURE)) return undefined;
   // Theirs face you: the first sent out is on the right.
   const slot = b.live.active[side][side === 'opp' ? 1 - r.screen : r.screen];
-  return slot === null || slot === undefined ? undefined : {side, slot};
+  if (slot === null || slot === undefined || (r.value !== 0 && (b.live.mons[`${side}${slot}`]?.hp ?? 1) <= 0)) return undefined;
+  return {side, slot};
 }
 
 /**

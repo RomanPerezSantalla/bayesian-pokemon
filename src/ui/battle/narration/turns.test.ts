@@ -1355,6 +1355,21 @@ Volcarona @ Rocky Helmet
     r.n.feed(readingEvents(r.b, gen, () => undefined, box));
     expect(r.b.events.length).toBe(n);
   });
+
+  it("a Pokémon's status screen isn't an HP box: its \"Evasiveness ×1.0\" brought a fainted one back at 10 HP (14 Dec)", () => {
+    const r = rig({me: [0, 2], opp: [2, 3]}, {team: MIRROR, preview: ['Camerupt', 'Farigiraf', 'Aromatisse', 'Avalugg-Hisui', 'Rillaboom', 'Sneasler']});
+    const feed = (name: string, value: number) =>
+      readingEvents(r.b, gen, () => undefined, {kind: 'hp' as const, side: 'me' as const, screen: 0, name, value, raw: String(value)});
+    expect(feed('Evasiveness', 10)).toEqual([]);
+    expect(feed('Evaslveness', 1)).toEqual([]);
+    // A name misread past knowing is still the one shown there…
+    expect(feed('Xqw', 10)).toEqual([{kind: 'hp', mon: {side: 'me', slot: 0}, value: 10}]);
+    // …unless that one has fainted: only its own name brings it back.
+    r.b.live.mons.me0 = {...r.b.live.mons.me0, hp: 0};
+    expect(feed('Xqw', 10)).toEqual([]);
+    expect(feed('Xqw', 0)).toEqual([{kind: 'hp', mon: {side: 'me', slot: 0}, value: 0}]);
+    expect(feed(r.b.myTeam[0].species, 10)).toEqual([{kind: 'hp', mon: {side: 'me', slot: 0}, value: 10}]);
+  });
 });
 
 describe('abilities as the game shows them (5 Oct, evening)', () => {
