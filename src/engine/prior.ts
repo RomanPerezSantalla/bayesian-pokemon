@@ -197,7 +197,11 @@ const PARTNER_ALONE = 0.02;
 /** Most one gets even beside its teammate (a Storm Drain Tatsugiri beside a Dondozo isn't unheard of). */
 const PARTNER_MAX = 0.95;
 
-// Generic spreads in Stat Point units; scaled to EVs for other gens.
+/**
+ * Generic spreads in Stat Point units; scaled to EVs for other gens. Each bulky one with a Speed-lowering nature too, for
+ * slow teams (Trick Room, Perish Song): without those on the balanced ones, an Iron Ball was all that explained a bulky
+ * Rillaboom moving last, at 100% (15 Dec).
+ */
 const TEMPLATES: [number[], string[]][] = [
   [[2, 32, 0, 0, 0, 32], ['Jolly', 'Adamant']],
   [[2, 0, 0, 32, 0, 32], ['Timid', 'Modest']],
@@ -205,9 +209,10 @@ const TEMPLATES: [number[], string[]][] = [
   [[32, 0, 2, 32, 0, 0], ['Modest', 'Quiet']],
   [[32, 0, 32, 0, 2, 0], ['Bold', 'Impish', 'Relaxed']],
   [[32, 0, 2, 0, 32, 0], ['Calm', 'Careful', 'Sassy']],
-  [[32, 16, 9, 0, 9, 0], ['Adamant', 'Careful', 'Impish']],
-  [[32, 0, 9, 16, 9, 0], ['Modest', 'Calm', 'Bold']],
+  [[32, 16, 9, 0, 9, 0], ['Adamant', 'Careful', 'Impish', 'Brave']],
+  [[32, 0, 9, 16, 9, 0], ['Modest', 'Calm', 'Bold', 'Quiet']],
   [[32, 0, 16, 0, 16, 2], ['Bold', 'Calm', 'Hardy']],
+  [[32, 0, 17, 0, 17, 0], ['Relaxed', 'Sassy']],
 ];
 
 function templateEvs(gen: Gen, sp: number[]) {

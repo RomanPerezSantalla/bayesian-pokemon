@@ -61,3 +61,17 @@ describe('the spreads past the in-game ten keep the in-game shares of each stat'
     for (const stat of [0, 1, 4]) expect(Math.abs(share(space, stat, 24) - inGame(stat, 24))).toBeLessThan(0.05);
   });
 });
+
+describe('slow bulky spreads are among the generic ones (15 Dec)', () => {
+  // With no balanced bulky spread on a Speed-lowering nature, an Iron Ball was all that explained one moving last.
+  it('each bulky template has one below a neutral one with no Speed', () => {
+    const space = buildMonSpace(fuse(info, structure, null), gen, 'Rillaboom', [], {items: [], abilities: [], moves: []});
+    const forme = space.formes[0];
+    const spe = forme.stats.map(x => x[5]);
+    const generic = forme.spreads.map((x, i) => ({...x, spe: spe[i], kind: forme.spreadKind[i]})).filter(x => x.kind === 'generic' && x.evs[0] === 32 && x.evs[5] <= 2);
+    const neutral = Math.min(...generic.filter(x => ['Bold', 'Calm', 'Modest', 'Adamant', 'Careful', 'Impish'].includes(x.nature)).map(x => x.spe));
+    const slow = generic.filter(x => x.spe < neutral);
+    // Bulk both ways, physical and special attackers, and both defensive natures.
+    expect(slow.filter(x => x.evs[2] >= 9 && x.evs[4] >= 9).map(x => x.nature).sort()).toEqual(['Brave', 'Quiet', 'Relaxed', 'Sassy']);
+  });
+});
