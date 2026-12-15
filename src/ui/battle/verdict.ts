@@ -37,11 +37,14 @@ export function hitVerdict(r: DamageMatchup, cur: number): HitVerdict {
   }
   if (r.hi <= 0) return {text: 'immune', cls: 'none', weak: true};
   if (r.ko >= 0.995) return {text: 'KO', cls: 'sure'};
+  const decoy = r.disguise ?? 0;
+  if (decoy >= 0.995) return {text: 'Disguise', cls: 'none', title: 'Its Disguise takes this hit (it loses 1/8 of its HP); the range is what the next one does'};
   const saves = r.sashSaves ?? 0;
   const holds = r.sturdySaves ?? 0;
   const sashed = [
     ...(saves >= 0.005 ? [`a Focus Sash would leave it at 1 HP in ${pct(saves)} of cases`] : []),
     ...(holds >= 0.005 ? [`Sturdy would in ${pct(holds)}`] : []),
+    ...(decoy >= 0.005 ? [`its Disguise takes the hit in ${pct(decoy)}`] : []),
   ].join(', ');
   if (r.ko > 0.005) return {text: `KO ${pct(r.ko)}`, cls: r.ko >= 0.5 ? 'likely' : 'maybe', ...(sashed ? {title: `Its KO chance; ${sashed}`} : {})};
   if (r.sash) return {text: 'Sash', cls: 'maybe', title: 'Would KO, but your Focus Sash holds'};

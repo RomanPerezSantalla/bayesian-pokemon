@@ -220,6 +220,11 @@ export function damageDistribution(damage: Result['damage']): Map<number, number
   return dist;
 }
 
+/** What gets past Sturdy and Disguise. */
+export const breaksMold = (attacker: Pokemon) => attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze');
+/** Its Disguise, if still up, takes this one's first hit: an eighth of its HP whatever the hit would have done. */
+export const disguiseTakes = (attacker: Pokemon, defender: Pokemon) => defender.hasAbility('Disguise') && !breaksMold(attacker);
+
 export interface DamageOutcome {
   dist: Map<number, number>;
   /** Final move type after Weather Ball, -ate abilities, Tera Blast etc. */
@@ -235,22 +240,30 @@ export interface DamageOutcome {
  * `times`: what the damage is multiplied by on top (2 on one open after its Glaive Rush). The game chains it with the
  * hit's other final modifiers before it rounds, so the product can be a point either side. A move the game rolls the
  * hits of (two to five…), made with none told, is every count it may hit, as likely as each is (hitChances).
+ * `disguise`: the defender's Disguise, if that's its ability, is still up (the calc itself doesn't know it).
  */
-export function runCalc(gen: Gen, attacker: Pokemon, defender: Pokemon, move: Move, field: Field, times = 1): DamageOutcome {
+export function runCalc(gen: Gen, attacker: Pokemon, defender: Pokemon, move: Move, field: Field, times = 1, disguise = false): DamageOutcome {
   const told = untold.get(move);
   const chances = told && hitChances(gen, attacker, defender, told.name);
-  if (!told || !chances) return runOnce(gen, attacker, defender, move, field, times);
-  const byHits = chances.map(([n, p]) => ({n, p, out: runOnce(gen, attacker, defender, newMove(gen, told.name, {...told.opts, hits: n}), field, times)}));
+  if (!told || !chances) return runOnce(gen, attacker, defender, move, field, times, disguise);
+  const byHits = chances.map(([n, p]) => ({
+    n, p, out: runOnce(gen, attacker, defender, newMove(gen, told.name, {...told.opts, hits: n}), field, times, disguise),
+  }));
   const dist = new Map<number, number>();
   for (const {p, out} of byHits) for (const [d, q] of out.dist) dist.set(d, (dist.get(d) ?? 0) + p * q);
   return {...byHits[0].out, dist, byHits: byHits.map(({n, p, out}) => ({n, p, dist: out.dist}))};
 }
 
-function runOnce(gen: Gen, attacker: Pokemon, defender: Pokemon, move: Move, field: Field, times: number): DamageOutcome {
+function runOnce(gen: Gen, attacker: Pokemon, defender: Pokemon, move: Move, field: Field, times: number, disguise: boolean): DamageOutcome {
   [attacker, defender] = regulationMD(gen, attacker, defender, move);
   move = powerByHP(gen, attacker, defender, move);
   const res = calculate(gen, attacker, defender, move, field);
   let dist = damageDistribution(res.damage);
+  // A Disguise takes the first hit, with no type multiplier (no resist berry, no Weakness Policy); the others of a move
+  // that hits more than once land as they would.
+  const decoy = disguise && disguiseTakes(attacker, defender) && [...dist.keys()].some(d => d > 0);
+  const rest = decoy && typeof res.damage !== 'number' && typeof res.damage[0] !== 'number' ? (res.damage as number[][]).slice(1) : [];
+  if (decoy) dist = rest.length ? damageDistribution(rest as Result['damage']) : new Map([[0, 1]]);
   if (times !== 1) {
     const scaled = new Map<number, number>();
     const add = (d: number, p: number) => scaled.set(d, (scaled.get(d) ?? 0) + p);
@@ -260,10 +273,14 @@ function runOnce(gen: Gen, attacker: Pokemon, defender: Pokemon, move: Move, fie
     }
     dist = scaled;
   }
+  if (decoy) {
+    const cost = Math.floor(defender.maxHP() / 8);
+    dist = new Map([...dist].map(([d, p]) => [d + cost, p]));
+  }
   return {
     dist,
     moveType: res.move.type,
-    effectiveness: landedEffectiveness(gen, res),
+    effectiveness: decoy && !rest.length ? 1 : landedEffectiveness(gen, res),
     maxHP: defender.maxHP(),
   };
 }

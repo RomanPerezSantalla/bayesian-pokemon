@@ -364,6 +364,33 @@ export function enduring(battle: Battle, ev: ActionEvent, target: MonRef): boole
   return before.some(e => e.kind === 'action' && e.turn === ev.turn && sameMon(e.actor, target) && toID(e.move) === 'endure' && !e.failed);
 }
 
+const MOLD_BREAKER = /^(Mold Breaker|Teravolt|Turboblaze)$/;
+
+/**
+ * Nothing in the battle so far (before `ev`, if given) has broken this one's Disguise, if it has one: the first hit to
+ * land on it does, and takes an eighth of its HP whatever it would have done; it stays broken, out of battle too. One by
+ * a Mold Breaker goes through it and leaves it up (theirs says so as it comes in). Worked out from the battle, not kept
+ * in its state, so it holds in battles saved before. (Till 15 Dec such a hit was "impossible given everything
+ * else", and the board gave a KO chance to hits a Disguise was going to take.)
+ */
+export function disguiseUp(ctx: Pick<Ctx, 'gen' | 'fmt' | 'battle'>, target: MonRef, ev?: ActionEvent): boolean {
+  const {gen, fmt, battle} = ctx;
+  const breaker = (e: ActionEvent) => {
+    const c = e.before.mons[monKey(e.actor)];
+    if (c?.abilityNow !== undefined) return MOLD_BREAKER.test(c.abilityNow);
+    if (e.actor.side === 'opp') {
+      return battle.events.some(x => x.kind === 'reveal' && sameMon(x.mon, e.actor) && x.what === 'ability' && !x.negate && MOLD_BREAKER.test(x.value));
+    }
+    const set = battle.myTeam[e.actor.slot];
+    return !!set && MOLD_BREAKER.test(mySpec(gen, fmt, set, c).ability ?? '');
+  };
+  for (const e of battle.events) {
+    if (ev && e.id === ev.id) break;
+    if (e.kind === 'action' && isDamagingMove(gen, e.move) && e.hits.some(h => sameMon(h.target, target) && !h.noEffect) && !breaker(e)) return false;
+  }
+  return true;
+}
+
 /**
  * The chance one of their items worked and its pop-up went unread: what an item that would have shown and didn't
  * (Life Orb, Leftovers, Rocky Helmet, a resist berry, White Herb, an Eject Button…; silence.ts) leaves of it. Measured,
@@ -445,6 +472,7 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       const multi = mv.hits > 1;
       const times = takenTimes(myCond);
       const endured = enduring(battle, ev, hit.target);
+      const disguise = defender.hasAbility('Disguise') && disguiseUp(ctx, hit.target, ev);
 
       const repr = (fi: number, item: string) => {
         const forme = space.formes[fi];
@@ -469,7 +497,7 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
         if (lik === undefined) {
           const attacker = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, oppCond,
             faintedCount(snap, 'opp'), curHPFromPct(v.stats[0], oppCond.hp));
-          const res = runCalc(gen, asLogged(attacker, mv), defender, mv, field, times);
+          const res = runCalc(gen, asLogged(attacker, mv), defender, mv, field, times, disguise);
           lik = myHitLikelihood(res.dist, hit, myMax, survives && !multi, band, endured);
           memo.set(key, lik);
         }
@@ -581,6 +609,7 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
     const multi = mv.hits > 1;
     const times = takenTimes(oppCond);
     const endured = enduring(battle, ev, hit.target);
+    const disguise = disguiseUp(ctx, hit.target, ev);
     const repr = (fi: number, item: string) => {
       const forme = space.formes[fi];
       const pre = !!forme.preMega && !oppCond.mega;
@@ -607,7 +636,7 @@ export function actionLikelihoods(ctx: Ctx, ev: ActionEvent): SlotLikelihood[] {
       if (!m) {
         const spec = cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec;
         const defender = makePokemon(gen, spec, oppCond, faintedCount(snap, 'opp'), curHPFromPct(v.stats[0], hit.hpBefore));
-        const res = runCalc(gen, asLogged(attacker, mv), defender, mv, field, times);
+        const res = runCalc(gen, asLogged(attacker, mv), defender, mv, field, times, disguise);
         const has = v.has;
         const survives = !multi && ((cls === 'Focus Sash' && has) || v.ability === 'Sturdy');
         m = {

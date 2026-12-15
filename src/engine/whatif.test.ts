@@ -472,3 +472,84 @@ describe('a spread move with one target left (5 Dec review)', () => {
     expect(spreadTargets(gen, fmt, snap, {side: 'opp', slot: 0}, 'Rock Slide')).toBe(2);
   });
 });
+
+describe('a Disguise still up takes the hit, for an eighth of its HP (15 Dec: the board gave such hits KO chances)', () => {
+  const KNOCK = {id: 'a1', kind: 'action' as const, turn: 1, targets: 1, helpingHand: false, actorTriggers: [], ordered: true, narrated: true};
+  /** Theirs Mimikyu and Tinkaton on the field; mine the made-up four. */
+  const disguised = () => {
+    const b = createBattle(fmt, TEAM, ['Mimikyu', 'Tinkaton', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal'], 'disguise');
+    b.live.active = {me: [KINGAMBIT, CHARIZARD], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    return b;
+  };
+  /** One hit on `target`, its HP before and after. */
+  const hitBy = (b: Battle, actor: {side: 'me' | 'opp'; slot: number}, move: string, target: {side: 'me' | 'opp'; slot: number}, hpBefore: number, hpAfter: number): ActionEvent => ({
+    ...KNOCK, actor, move, before: structuredClone(b.live), hits: [{target, hpBefore, hpAfter, fainted: false, crit: false, triggers: []}],
+  });
+
+  it('theirs: no KO however hard the hit, the range what the next one would do; once broken, the KO', () => {
+    const b = disguised();
+    b.live.mons[`me${KINGAMBIT}`] = {...b.live.mons[`me${KINGAMBIT}`], boosts: {atk: 6}};
+    const hit = myHit(b, 0, KINGAMBIT, 'Iron Head');
+    expect(hit.lo).toBeGreaterThan(100);
+    expect(hit.ko).toBe(0);
+    expect(hit.disguise).toBeCloseTo(1, 5);
+    expect(hitVerdict(hit, 100).text).toBe('Disguise');
+    // Broken by an attack of its partner's: it stays so.
+    b.events.push(hitBy(b, {side: 'me', slot: CHARIZARD}, 'Air Slash', {side: 'opp', slot: 0}, 100, 88));
+    b.live.mons.opp0 = {...b.live.mons.opp0, hp: 88};
+    const next = myHit(b, 0, KINGAMBIT, 'Iron Head');
+    expect(next.ko).toBeGreaterThan(0.99);
+    expect(next.disguise).toBeUndefined();
+  });
+
+  it('what breaks it takes an eighth: the KO of one with no more left', () => {
+    const b = disguised();
+    b.live.mons.opp0 = {...b.live.mons.opp0, hp: 8};
+    expect(myHit(b, 0, KINGAMBIT, 'Iron Head').ko).toBeCloseTo(1, 5);
+  });
+
+  it('only the first of several hits', () => {
+    const b = disguised();
+    const up = {...b, myTeam: b.myTeam.map((s, i) => (i === KINGAMBIT ? {...s, moves: ['Bone Rush']} : s))};
+    const belief = computeBeliefs(fmt, up).mons[0]!;
+    const bones = (hits: number) => myMoveInto(fmt, gen, up, belief, KINGAMBIT, 'Bone Rush', up.live, {hits})!;
+    const [two, three] = [bones(2), bones(3)];
+    up.events = [hitBy(b, {side: 'me', slot: CHARIZARD}, 'Air Slash', {side: 'opp', slot: 0}, 100, 88)];
+    const bare = bones(2);
+    // An eighth and one hit; an eighth and two.
+    expect(Math.abs(two.mid - (12.5 + bare.mid / 2))).toBeLessThan(3);
+    expect(Math.abs(three.mid - (12.5 + bare.mid))).toBeLessThan(3);
+    expect(two.disguise).toBeUndefined();
+  });
+
+  it("yours: all but a Mold Breaker's (Tinkaton's, nine times in ten)", () => {
+    const b = disguised();
+    b.live.active.me = [INDEEDEE, CHARIZARD];
+    b.live.mons.me2 = {...b.live.mons.me2, abilityNow: 'Disguise'};
+    b.live.mons.opp1 = {...b.live.mons.opp1, boosts: {atk: 6}};
+    const hit = theirHit(b, 1, INDEEDEE, 'Gigaton Hammer');
+    expect(hit.disguise).toBeLessThan(1);
+    expect(hit.ko + hit.disguise!).toBeCloseTo(1, 2);
+    expect(hitVerdict(hit, 100)).toMatchObject({text: expect.stringMatching(/^KO \d+%$/), title: expect.stringMatching(/Disguise takes the hit in/)});
+  });
+
+  it("the hit that broke it says nothing of the attacker's set, and isn't impossible; the next one counts", () => {
+    const b = disguised();
+    b.live.mons.me0 = {...b.live.mons.me0, abilityNow: 'Disguise'};
+    const max = b.live.mons.me0.hp;
+    const eighth = Math.floor(max / 8);
+    const first = hitBy(b, {side: 'opp', slot: 1}, 'Gigaton Hammer', {side: 'me', slot: 0}, max, max - eighth);
+    const one = computeBeliefs(fmt, {...b, events: [first]});
+    expect(one.notes.filter(n => n.kind === 'conflict')).toEqual([]);
+    const share = (name: string) => one.mons[1]!.items.find(x => x.name === name)?.p ?? 0;
+    // The same items as with its HP before unknown (no damage evidence): the move seen, nothing more.
+    const other = computeBeliefs(fmt, {...b, events: [{...first, hits: [{...first.hits[0], beforeUnknown: true}]}]}).mons[1]!;
+    for (const x of other.items.slice(0, 4)) expect(Math.abs(share(x.name) - x.p)).toBeLessThan(0.05);
+    // A second hit of an eighth is a real one, far too weak for that move.
+    b.live.mons.me0 = {...b.live.mons.me0, hp: max - eighth};
+    const second = {...hitBy(b, {side: 'opp', slot: 1}, 'Gigaton Hammer', {side: 'me', slot: 0}, max - eighth, max - 2 * eighth), id: 'a2', turn: 2};
+    const two = computeBeliefs(fmt, {...b, events: [first, second]});
+    expect(two.notes.some(n => n.kind === 'conflict' || n.kind === 'damage-dealt')).toBe(true);
+  });
+});

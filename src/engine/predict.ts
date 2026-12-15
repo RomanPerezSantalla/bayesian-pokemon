@@ -2,10 +2,12 @@
 import {isDamagingMove, move as dexMove, toID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
 import type {Field, Move, Pokemon} from '@smogon/calc';
-import {finalSpeed, heldItem, makeField, makeMove, makePokemon, priorityBlocked, runCalc, type DamageOutcome, type MonSpec} from './calc';
+import {
+  breaksMold, disguiseTakes, finalSpeed, heldItem, makeField, makeMove, makePokemon, priorityBlocked, runCalc, type DamageOutcome, type MonSpec,
+} from './calc';
 import {assuming} from './ctx';
 import {
-  defaultCondition, hpCandidates, hypView, itemClasses, megaFormeOf, mySpec, oppOrderKey, relevantStats, takenTimes, usesAllStats,
+  defaultCondition, disguiseUp, hpCandidates, hypView, itemClasses, megaFormeOf, mySpec, oppOrderKey, relevantStats, takenTimes, usesAllStats,
   type Ctx, type HypView,
 } from './likelihood';
 import {DAMAGE_NOT_FROM_STATS} from './moves';
@@ -301,6 +303,12 @@ export interface DamageMatchup {
   sashSaves?: number;
   /** Theirs at full HP: how likely Sturdy does (Skarmory's ability, 4% of Archaludon's). */
   sturdySaves?: number;
+  /**
+   * How likely its Disguise, still up, takes this hit (all but a Mold Breaker's, if it hits once): an eighth of its HP and
+   * no KO (`ko` has it so), where the range is what the next one would do. A move that hits more than once has it in its
+   * range.
+   */
+  disguise?: number;
   /** No damage, though its type would have it hit: a priority move Psychic Terrain or Armor Tail stops (likeliest case). */
   blocked?: boolean;
   /** Shown for the move's name, where it's the move in some case (Round ×2), and why. */
@@ -566,11 +574,12 @@ function attackStat(gen: Gen, move: string): BoostID | undefined {
 }
 
 /**
- * `saved`, `held`: the chance a Focus Sash it holds, or Sturdy, stops a KO (theirs at full HP). `byHits`: a move the
+ * `saved`, `held`: the chance a Focus Sash it holds, or Sturdy, stops a KO (theirs at full HP). `decoy`: its Disguise takes
+ * the hit. `byHits`: a move the
  * game rolls the hits of, each count's chance and rolls (`rolls` being them all).
  */
 type Calc = {
-  rolls: [number, number][]; ko: number; saved?: number; held?: number; kind: string; byHits?: {n: number; p: number; rolls: [number, number][]}[];
+  rolls: [number, number][]; ko: number; saved?: number; held?: number; decoy?: boolean; kind: string; byHits?: {n: number; p: number; rolls: [number, number][]}[];
 };
 
 /** A calc's rolls, as % of `max`: all of them, and for a move the game rolls the hits of, each count's. */
@@ -583,7 +592,12 @@ function rollsOf(res: DamageOutcome, max: number): Pick<Calc, 'rolls' | 'byHits'
 export const hitsOnce = (mv: Move, attacker: Pokemon) => mv.hits <= 1 && !attacker.hasAbility('Parental Bond');
 /** Sturdy holds as a Focus Sash does, from full HP, unless the attacker's Mold Breaker gets past it. */
 export const sturdyHolds = (ability: string | undefined, mv: Move, attacker: Pokemon) =>
-  ability === 'Sturdy' && hitsOnce(mv, attacker) && !attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze');
+  ability === 'Sturdy' && hitsOnce(mv, attacker) && !breaksMold(attacker);
+
+/** It does something, to one with no Disguise. */
+const lands = (res: DamageOutcome) => [...res.dist.keys()].some(d => d > 0);
+/** What a Disguise broken costs its holder: an eighth of its HP. */
+const broken = (max: number): Map<number, number> => new Map([[Math.floor(max / 8), 1]]);
 
 /** Each calc's posterior mass into one summary (rolls, KO chance, type and multiplier, what a Focus Sash saves). */
 function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatchup {
@@ -594,6 +608,7 @@ function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatc
   let ko = 0;
   let saved = 0;
   let held = 0;
+  let decoy = 0;
   for (const [m, w] of mass) {
     kinds.set(m.kind, (kinds.get(m.kind) ?? 0) + w);
     for (const [pct, p] of m.rolls) points.push([pct, p * w]);
@@ -607,6 +622,7 @@ function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatc
     ko += m.ko * w;
     saved += (m.saved ?? 0) * w;
     held += (m.held ?? 0) * w;
+    if (m.decoy) decoy += w;
   }
   const out = summarize(move, points, ko, total, kinds);
   const byHits = [...counts].sort((a, b) => a[0] - b[0]).map(([n, c]) => {
@@ -615,6 +631,7 @@ function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatc
   });
   return {
     ...out, ...(saved > 0 ? {sashSaves: saved / (total || 1)} : {}), ...(held > 0 ? {sturdySaves: held / (total || 1)} : {}),
+    ...(decoy > 0 ? {disguise: decoy / (total || 1)} : {}),
     ...(byHits.length > 1 ? {byHits} : {}),
   };
 }
@@ -678,6 +695,7 @@ export function myMoveInto(
   const pool = pooled(fmt, gen, belief, oppCond, move, 'defender');
   const memo = new Map<string, Calc>();
   const mass = new Map<Calc, number>();
+  const disguise = disguiseUp({gen, fmt, battle}, {side: 'opp', slot: belief.slot});
   for (let i = 0; i < pool.views.length; i++) {
     const v = pool.views[i];
     const t = opts.turn ? turnOf(opts.turn(v.ability, v.has ? v.item : '')) : now;
@@ -690,20 +708,22 @@ export function myMoveInto(
       // Every true HP that reads as the % on screen is equally possible.
       const candidates = hpCandidates(c.hp, v.stats[0], battle.settings, c.hpEstimated || c.hpUnknown);
       const d = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, c, 0, candidates[Math.floor(candidates.length / 2)]);
-      const res = runCalc(gen, t.attacker, d, t.mv, t.field, takenTimes(c));
-      const sash = v.has && v.item === 'Focus Sash' && hitsOnce(t.mv, t.attacker);
+      const once = hitsOnce(t.mv, t.attacker);
+      const res = runCalc(gen, t.attacker, d, t.mv, t.field, takenTimes(c), disguise && !once);
+      const decoy = disguise && once && disguiseTakes(t.attacker, d) && lands(res);
+      const sash = v.has && v.item === 'Focus Sash' && once;
       const sturdy = !sash && sturdyHolds(v.ability, t.mv, t.attacker);
       let k = 0;
       let saved = 0;
       let held = 0;
-      for (const [roll, p] of res.dist) {
+      for (const [roll, p] of decoy ? broken(res.maxHP) : res.dist) {
         const kos = candidates.filter(hp => roll >= hp && !((sash || sturdy) && hp === res.maxHP)).length;
         k += (p * kos) / candidates.length;
         const at1 = (p * candidates.filter(hp => roll >= hp && hp === res.maxHP).length) / candidates.length;
         if (sash) saved += at1;
         if (sturdy) held += at1;
       }
-      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, kind: kindOf(res, t.mv, d, t.field)};
+      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, decoy, kind: kindOf(res, t.mv, d, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);
@@ -806,7 +826,7 @@ export function rollsByView(
       const mv = makeMove(gen, a.move, {targets, bp, hits: a.hits});
       const classes = itemClasses(belief.space, (fi, item) => runCalc(gen, attacker,
         makePokemon(gen, reprSpec(fmt, belief.space.formes[fi], opp, item), opp), mv, field), item => BETWEEN_HITS.has(item));
-      side = {key, attacker, field, mv, classes, once: hitsOnce(mv, attacker), breaks: attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze')};
+      side = {key, attacker, field, mv, classes, once: hitsOnce(mv, attacker), breaks: breaksMold(attacker)};
       memo.sides.set(key, side);
     }
     return side;
@@ -891,6 +911,7 @@ export function oppMoveInto(
   let sturdySaves = false;
   const memo = new Map<string, Calc>();
   const mass = new Map<Calc, number>();
+  const disguise = now.defender.hasAbility('Disguise') && disguiseUp({gen, fmt, battle}, {side: 'me', slot: mySlot});
   for (let i = 0; i < pool.views.length; i++) {
     const v = pool.views[i];
     const t = opts.turn ? turnOf(opts.turn(v.ability, v.has ? v.item : '')) : now;
@@ -901,16 +922,18 @@ export function oppMoveInto(
     if (!m) {
       const a = makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, {...t.opp, blade: true}, 0,
         Math.max(1, Math.round((v.stats[0] * t.opp.hp) / 100)));
-      const res = runCalc(gen, a, t.defender, t.mv, t.field, takenTimes(t.me));
-      const sash = t.sash && hitsOnce(t.mv, a);
+      const once = hitsOnce(t.mv, a);
+      const res = runCalc(gen, a, t.defender, t.mv, t.field, takenTimes(t.me), disguise && !once);
+      const decoy = disguise && once && disguiseTakes(a, t.defender) && lands(res);
+      const sash = t.sash && once;
       const sturdy = !sash && t.sturdy && sturdyHolds('Sturdy', t.mv, a);
       let k = 0;
-      for (const [roll, p] of res.dist) {
+      for (const [roll, p] of decoy ? broken(t.max) : res.dist) {
         if (roll >= t.cur && !sash && !sturdy) k += p;
         if (roll >= t.cur && sash) sashSaves = true;
         if (roll >= t.cur && sturdy) sturdySaves = true;
       }
-      m = {...rollsOf(res, t.max), ko: k, kind: kindOf(res, t.mv, t.defender, t.field)};
+      m = {...rollsOf(res, t.max), ko: k, decoy, kind: kindOf(res, t.mv, t.defender, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);

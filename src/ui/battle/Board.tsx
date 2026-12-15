@@ -228,12 +228,12 @@ function RowHead({gen, r, label, onVariant}: {gen: Gen; r: Row; label: string; o
 }
 
 /**
- * How likely their Focus Sash, or Sturdy, stops this hit's KO, where it's worth a line (the KO is neither sure nor ruled
- * out): "Sash 72%", "Sturdy 4%".
+ * How likely their Focus Sash, or Sturdy, stops this hit's KO (or a Disguise does, past all but a Mold Breaker), where it's
+ * worth a line (the KO is neither sure nor ruled out): "Sash 72%", "Sturdy 4%".
  */
 function sashLine(r: DamageMatchup): string {
   if (r.ko <= 0.005 || r.ko >= 0.995) return '';
-  return [['Sash', r.sashSaves ?? 0], ['Sturdy', r.sturdySaves ?? 0]].filter(([, p]) => (p as number) >= 0.005)
+  return [['Sash', r.sashSaves ?? 0], ['Sturdy', r.sturdySaves ?? 0], ['Disguise', r.disguise ?? 0]].filter(([, p]) => (p as number) >= 0.005)
     .map(([what, p]) => `${what} ${pct(p as number)}`).join(' · ');
 }
 
@@ -699,7 +699,7 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
       {!side && (
         <div className="note board-legend">
           KO: a sure KO · KO 58%: its chance (the bar) · Sash 72%: how likely a Focus Sash (Sturdy: that ability) leaves it at 1
-          HP instead · 2HKO:
+          HP instead · Disguise: it takes the hit for 1/8 of its HP, and the range is the next one's · 2HKO:
           hits it takes from its HP now (faded: 4 or more) · the range: its damage, % of max HP, over rolls and the sets it may
           have · blocked: a priority move Psychic Terrain or Armor Tail stops · ×2: that case of the move (Round after its
           partner's…) · ↓ ↑: an Intimidate on its way in · after the field: those that may come in · What if: a switch-in or
