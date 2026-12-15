@@ -1,7 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {cutOut} from './preview';
 import {
-  boxShown, ctcText, fromMargin, gameArea, hpNumber, hpShift, hpStep, lower, place, REGIONS, samePrint, textLines, textMask,
+  boxShown, countCovered, ctcText, fromMargin, gameArea, hpNumber, hpShift, hpStep, lower, place, REGIONS, samePrint, textLines, textMask,
   textPrint, type Pixels,
 } from './vision';
 
@@ -266,4 +266,25 @@ it('HP read from a box caught moving, or a fainted one', () => {
   expect(hpNumber(' O ', 100)).toBe(0);
   expect(hpNumber('900180', 100)).toBe(null);
   expect(hpNumber('12345', 194)).toBe(null);
+});
+
+describe("the field's timers (15 Dec)", () => {
+  const purple: [number, number, number] = [102, 91, 207];
+  it('a count with the status screen\'s purple panel over its foot is covered; with the scene, or the target screen\'s red, not', () => {
+    const strip = (fill: [number, number, number], rects: [number, number, number, number, [number, number, number]][] = []) => frame(108, 5, fill, rects);
+    expect(countCovered(strip(purple))).toBe(true);
+    // What's left of the digits over it.
+    expect(countCovered(strip(purple, [[40, 0, 8, 2, [250, 250, 250]]]))).toBe(true);
+    for (const scene of [[88, 39, 64], [215, 237, 92], [150, 170, 230], [30, 30, 60], [250, 250, 250]] as [number, number, number][]) {
+      expect(countCovered(strip(scene))).toBe(false);
+    }
+  });
+
+  it('the strip the count is looked for under is the foot of the text read', () => {
+    const picture = {x: 0, y: 0, w: 1920, h: 1080};
+    const [text, foot] = [place(picture, REGIONS.field), place(picture, REGIONS.fieldCount)];
+    expect(foot.y).toBeGreaterThan(text.y + text.h / 2);
+    expect(foot.y + foot.h).toBeLessThanOrEqual(text.y + text.h);
+    expect(foot.x).toBeGreaterThan(text.x);
+  });
 });

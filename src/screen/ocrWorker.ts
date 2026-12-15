@@ -18,8 +18,8 @@ import {
 } from './preview';
 import {LineTrack, type Read} from './lines';
 import {
-  boxShown, ctcText, fromMargin, gameArea, HP_LOOK, hpNumber, hpShift, hpStep, lower, MESSAGE_LEFT, place, recInput, REGIONS,
-  samePrint, textAmount, textLines, textMask, textPrint, type Mask, type Pixels, type Rect,
+  boxShown, countCovered, ctcText, fromMargin, gameArea, HP_LOOK, hpNumber, hpShift, hpStep, lower, MESSAGE_LEFT, place, recInput,
+  REGIONS, samePrint, textAmount, textLines, textMask, textPrint, type Mask, type Pixels, type Rect,
 } from './vision';
 
 export type Side = 'me' | 'opp';
@@ -317,7 +317,7 @@ async function frame(t: number, bmp: ImageBitmap) {
   // weather, then the terrain, then a screen), on the target screen too (no move time there): each read once it has
   // come up and held still. Only the first was read till then, as the screen came up (and often still coming in:
   // "Harsh Sunlight", no count), and the others' counts never put right: a turn the log took one too many for left
-  // the terrain ending a turn early.
+  // the terrain ending a turn early. Not while a panel is over the count: it's read when it's gone.
   if (picking && (messages.length || t - fieldAt > 3000)) {
     picking = false;
     fresh('field', null);
@@ -325,11 +325,12 @@ async function frame(t: number, bmp: ImageBitmap) {
   if (picking) {
     const field = grab(REGIONS.field);
     const fm = textMask(field, edge);
-    const print = textAmount(fm) < 60 * s * s ? null : textPrint(fm);
-    if (print || choosing) fieldAt = t;
+    const up = textAmount(fm) >= 60 * s * s;
+    if (up || choosing) fieldAt = t;
+    const print = up && !countCovered(grab(REGIONS.fieldCount)) ? textPrint(fm) : null;
     if (fresh('field', print) && print && !timersRead.some(p => samePrint(p, print))) {
       timersRead.push(print);
-      const text = (await readEach(field, linesOf(fm).slice(0, 1))).map(r => r.text).join(' ');
+      const {text} = await recognize(field, {x: 0, y: 0, w: field.width, h: field.height});
       if (text) items.push({kind: 'timer', text});
     }
   }

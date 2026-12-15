@@ -34,8 +34,13 @@ export const REGIONS = {
   hpValue: {opp: [at(1330, 115, 125, 58), at(1726, 115, 125, 58)], me: [at(200, 993, 135, 56), at(596, 993, 135, 56)]},
   /** "MOVE TIME 40": moves being chosen for the next turn. */
   moveTime: at(1570, 233, 320, 48),
-  /** The field's timers ("Electric Terrain 4/5"). */
-  field: at(300, 53, 560, 48),
+  /**
+   * The field's timers ("Electric Terrain 4/5"): the text, always in this place, read whole. Till 15 Dec it was looked for
+   * in a region that cut its foot off, 4 px short: of 427 frames of it, 305 were read right and 3 wrong, 368 and none so.
+   */
+  field: at(326, 79, 504, 30),
+  /** Across the lower half of their count: what may be over it (countCovered). */
+  fieldCount: at(740, 99, 108, 5),
 };
 
 /** Where a message's first letter is in the message region, at 1080 high (the game's text always starts there). */
@@ -223,6 +228,18 @@ export function textMask(px: Pixels, edge = 3, dark = DARK, yellow = false): Mas
     }
   }
   return {width: W, height: H, bits};
+}
+
+/**
+ * A panel over the foot of the field's count (REGIONS.fieldCount): the purple head of the status screen's panel, up over
+ * the target screen, where a 3 reads as a 2 (15 Dec: Snow and Aurora Veil, 3 turns left, put at 2). Its purple fills at
+ * least 85% of the strip when it's there, and none of it in the other 403 of 427 frames looked at.
+ */
+export function countCovered(px: Pixels): boolean {
+  const {width: W, height: H, data: d} = px;
+  let n = 0;
+  for (let i = 0; i < W * H * 4; i += 4) if (d[i + 2] > 160 && d[i + 2] - d[i] > 70 && d[i + 2] - d[i + 1] > 70) n++;
+  return n > 0.5 * W * H;
 }
 
 /** How many of a region's pixels are text. */
