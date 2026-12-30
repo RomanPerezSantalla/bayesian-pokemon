@@ -10,7 +10,7 @@ import {createBattle, helpingHandThisTurn} from './battle';
 import {stateCtx} from './ctx';
 import {computeBeliefs} from './posterior';
 import {myMoveInto, oppMoveInto, predictionSnapshot, spreadTargets, switchInTurn, whatIfSnapshot, type TheirSwitch} from './predict';
-import {mySpec} from './likelihood';
+import {disguiseUp, mySpec} from './likelihood';
 import {entryChange, entryEffect, myAbilityNow, myEntrySwitches} from './state';
 import type {ActionEvent, Battle} from './types';
 
@@ -551,5 +551,47 @@ describe('a Disguise still up takes the hit, for an eighth of its HP (15 Dec: th
     const second = {...hitBy(b, {side: 'opp', slot: 1}, 'Gigaton Hammer', {side: 'me', slot: 0}, max - eighth, max - 2 * eighth), id: 'a2', turn: 2};
     const two = computeBeliefs(fmt, {...b, events: [first, second]});
     expect(two.notes.some(n => n.kind === 'conflict' || n.kind === 'damage-dealt')).toBe(true);
+  });
+
+  // Theirs hitting mine, which has the Disguise.
+  const ME = {side: 'me' as const, slot: 0};
+  const theirs = (six: string[]) => {
+    const b = createBattle(fmt, TEAM, six, 'breakers');
+    b.live.active = {me: [0, 1], opp: [0, 1]};
+    return b;
+  };
+  const up = (b: Battle) => disguiseUp({gen, fmt, battle: b}, ME);
+  const check = (slot: number, mega: boolean) => ({
+    kind: 'check' as const, id: `c${slot}`, turn: 1, mon: {side: 'opp' as const, slot}, context: 'entry' as const, about: 's', seen: 'Mold Breaker',
+    seenKind: 'ability' as const, mega, itemGone: false,
+  });
+
+  it('a Mold Breaker shown as it came in goes through it and leaves it up (31 Dec)', () => {
+    const b = theirs(['Excadrill', 'Tinkaton', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal']);
+    const hit = hitBy(b, {side: 'opp', slot: 0}, 'Iron Head', ME, 100, 60);
+    expect(up({...b, events: [hit]})).toBe(false);
+    expect(up({...b, events: [check(0, false), hit]})).toBe(true);
+    // Another's says nothing of this one.
+    expect(up({...b, events: [check(1, false), hit]})).toBe(false);
+  });
+
+  it('and only in the forme that has it: Mega Gyarados, not Gyarados; Excadrill, not its Mega (31 Dec)', () => {
+    const b = theirs(['Excadrill', 'Gyarados', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal']);
+    const plain = (slot: number) => hitBy(b, {side: 'opp', slot}, 'Earthquake', ME, 100, 60);
+    const mega = (slot: number) => {
+      const m = structuredClone(b);
+      m.live.mons[`opp${slot}`] = {...m.live.mons[`opp${slot}`], mega: true};
+      return hitBy(m, {side: 'opp', slot}, 'Earthquake', ME, 100, 60);
+    };
+    expect(up({...b, events: [check(0, false), mega(0)]})).toBe(false);
+    expect(up({...b, events: [mega(1)]})).toBe(true);
+    // Hit before it evolved, its Mega's Mold Breaker shown later.
+    const evolved = structuredClone(b.live);
+    evolved.mons.opp1 = {...evolved.mons.opp1, mega: true};
+    const shown = {
+      kind: 'reveal' as const, id: 'r', turn: 2, mon: {side: 'opp' as const, slot: 1}, what: 'ability' as const, value: 'Mold Breaker', negate: false,
+      undo: {live: evolved, turn: 2},
+    };
+    expect(up({...b, events: [plain(1), shown]})).toBe(false);
   });
 });

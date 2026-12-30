@@ -367,9 +367,26 @@ export function enduring(battle: Battle, ev: ActionEvent, target: MonRef): boole
 const MOLD_BREAKER = /^(Mold Breaker|Teravolt|Turboblaze)$/;
 
 /**
+ * One of theirs with a Mold Breaker as it made this move. The game shows it as it comes in (a check) or as it Mega Evolves,
+ * and only for the forme it's in: a Gyarados has it once Mega, an Excadrill until then.
+ */
+function theirMoldBreaker(gen: Gen, battle: Battle, e: ActionEvent): boolean {
+  const key = monKey(e.actor);
+  const mega = !!e.before.mons[key]?.mega;
+  // Its Mega's own, where it has just the one.
+  const forme = mega ? gen.species.get(toID(`${battle.oppPreview[e.actor.slot]}-Mega`)) : undefined;
+  if (forme) return MOLD_BREAKER.test((Object.values(forme.abilities ?? {})[0] as string | undefined) ?? '');
+  return battle.events.some(x => {
+    if (x.kind === 'check') return sameMon(x.mon, e.actor) && x.seenKind === 'ability' && x.mega === mega && MOLD_BREAKER.test(x.seen ?? '');
+    return x.kind === 'reveal' && sameMon(x.mon, e.actor) && x.what === 'ability' && !x.negate && MOLD_BREAKER.test(x.value)
+      && !!x.undo?.live.mons[key]?.mega === mega;
+  });
+}
+
+/**
  * Nothing in the battle so far (before `ev`, if given) has broken this one's Disguise, if it has one: the first hit to
  * land on it does, and takes an eighth of its HP whatever it would have done; it stays broken, out of battle too. One by
- * a Mold Breaker goes through it and leaves it up (theirs says so as it comes in). Worked out from the battle, not kept
+ * a Mold Breaker goes through it and leaves it up. Worked out from the battle, not kept
  * in its state, so it holds in battles saved before. (Till 15 Dec such a hit was "impossible given everything
  * else", and the board gave a KO chance to hits a Disguise was going to take.)
  */
@@ -378,15 +395,14 @@ export function disguiseUp(ctx: Pick<Ctx, 'gen' | 'fmt' | 'battle'>, target: Mon
   const breaker = (e: ActionEvent) => {
     const c = e.before.mons[monKey(e.actor)];
     if (c?.abilityNow !== undefined) return MOLD_BREAKER.test(c.abilityNow);
-    if (e.actor.side === 'opp') {
-      return battle.events.some(x => x.kind === 'reveal' && sameMon(x.mon, e.actor) && x.what === 'ability' && !x.negate && MOLD_BREAKER.test(x.value));
-    }
+    if (e.actor.side === 'opp') return theirMoldBreaker(gen, battle, e);
     const set = battle.myTeam[e.actor.slot];
     return !!set && MOLD_BREAKER.test(mySpec(gen, fmt, set, c).ability ?? '');
   };
   for (const e of battle.events) {
     if (ev && e.id === ev.id) break;
-    if (e.kind === 'action' && isDamagingMove(gen, e.move) && e.hits.some(h => sameMon(h.target, target) && !h.noEffect) && !breaker(e)) return false;
+    if (e.kind !== 'action' || !isDamagingMove(gen, e.move)) continue;
+    if (e.hits.some(h => sameMon(h.target, target) && !h.noEffect) && !breaker(e)) return false;
   }
   return true;
 }
