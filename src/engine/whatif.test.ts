@@ -553,6 +553,15 @@ describe('a Disguise still up takes the hit, for an eighth of its HP (15 Dec: th
     expect(two.notes.some(n => n.kind === 'conflict' || n.kind === 'damage-dealt')).toBe(true);
   });
 
+  it('its KO chance is shown where the eighth may take it out, not "Disguise" (31 Dec)', () => {
+    const b = disguised();
+    b.live.mons.opp0 = {...b.live.mons.opp0, hp: 12};
+    const hit = myHit(b, 0, KINGAMBIT, 'Iron Head');
+    expect(hit.ko).toBeGreaterThan(0.1);
+    expect(hit.ko).toBeLessThan(0.9);
+    expect(hitVerdict(hit, 12).text).toMatch(/^KO \d+%$/);
+  });
+
   // Theirs hitting mine, which has the Disguise.
   const ME = {side: 'me' as const, slot: 0};
   const theirs = (six: string[]) => {

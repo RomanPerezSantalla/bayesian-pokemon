@@ -38,7 +38,8 @@ export function hitVerdict(r: DamageMatchup, cur: number): HitVerdict {
   if (r.hi <= 0) return {text: 'immune', cls: 'none', weak: true};
   if (r.ko >= 0.995) return {text: 'KO', cls: 'sure'};
   const decoy = r.disguise ?? 0;
-  if (decoy >= 0.995) return {text: 'Disguise', cls: 'none', title: 'Its Disguise takes this hit (it loses 1/8 of its HP); the range is what the next one does'};
+  // (Breaking it costs an eighth of its HP: at about that much, the KO chance is what counts.)
+  if (decoy >= 0.995 && r.ko <= 0.005) return {text: 'Disguise', cls: 'none', title: 'Its Disguise takes this hit (it loses 1/8 of its HP); the range is what the next one does'};
   const saves = r.sashSaves ?? 0;
   const holds = r.sturdySaves ?? 0;
   const sashed = [
