@@ -384,6 +384,22 @@ function theirMoldBreaker(gen: Gen, battle: Battle, e: ActionEvent): boolean {
 }
 
 /**
+ * A hit logged with its HP unread that didn't land on it after all: a move whose target the game didn't say is logged on
+ * each it may have hit. Its HP, next read, is what it was (a Disguise broken costs an eighth).
+ */
+function unreadMissed(battle: Battle, i: number, hit: HitResult, ev?: ActionEvent): boolean {
+  if (!hit.unread || hit.beforeUnknown) return false;
+  const key = monKey(hit.target);
+  for (const later of battle.events.slice(i + 1)) {
+    const c = later.kind === 'action' ? later.before.mons[key] : later.undo?.live.mons[key];
+    if (c && !c.hpUnknown) return !c.hpEstimated && c.hp >= hit.hpBefore;
+    if (ev && later.id === ev.id) return false;
+  }
+  const now = ev ? ev.before.mons[key] : battle.live.mons[key];
+  return !!now && !now.hpUnknown && !now.hpEstimated && now.hp >= hit.hpBefore;
+}
+
+/**
  * Nothing in the battle so far (before `ev`, if given) has broken this one's Disguise, if it has one: the first hit to
  * land on it does, and takes an eighth of its HP whatever it would have done; it stays broken, out of battle too. One by
  * a Mold Breaker goes through it and leaves it up. Worked out from the battle, not kept
@@ -399,10 +415,10 @@ export function disguiseUp(ctx: Pick<Ctx, 'gen' | 'fmt' | 'battle'>, target: Mon
     const set = battle.myTeam[e.actor.slot];
     return !!set && MOLD_BREAKER.test(mySpec(gen, fmt, set, c).ability ?? '');
   };
-  for (const e of battle.events) {
+  for (const [i, e] of battle.events.entries()) {
     if (ev && e.id === ev.id) break;
     if (e.kind !== 'action' || !isDamagingMove(gen, e.move)) continue;
-    if (e.hits.some(h => sameMon(h.target, target) && !h.noEffect) && !breaker(e)) return false;
+    if (e.hits.some(h => sameMon(h.target, target) && !h.noEffect && !unreadMissed(battle, i, h, ev)) && !breaker(e)) return false;
   }
   return true;
 }

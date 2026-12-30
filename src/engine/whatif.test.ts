@@ -594,4 +594,16 @@ describe('a Disguise still up takes the hit, for an eighth of its HP (15 Dec: th
     };
     expect(up({...b, events: [plain(1), shown]})).toBe(false);
   });
+
+  it("a move whose target wasn't said broke it only if its HP fell (31 Dec)", () => {
+    const b = theirs(['Garchomp', 'Tinkaton', 'Farigiraf', 'Kingambit', 'Gardevoir', 'Torkoal']);
+    const full = b.live.mons.me0.hp;
+    const hit = hitBy(b, {side: 'opp', slot: 0}, 'Dragon Claw', ME, full, full);
+    const events = [{...hit, hits: [ME, {side: 'me' as const, slot: 1}].map(target => ({...hit.hits[0], target, unread: true}))}];
+    const later = (c: {hp: number; hpUnknown?: boolean}) => ({...b, events, live: {...b.live, mons: {...b.live.mons, me0: {...b.live.mons.me0, ...c}}}});
+    expect(up(later({hp: full, hpUnknown: false}))).toBe(true);
+    expect(up(later({hp: full - Math.floor(full / 8), hpUnknown: false}))).toBe(false);
+    // Not read since: taken as hit.
+    expect(up(later({hp: full, hpUnknown: true}))).toBe(false);
+  });
 });
