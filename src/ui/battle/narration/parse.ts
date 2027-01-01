@@ -287,10 +287,13 @@ const PHRASES: [string[], Phrase, string?][] = ([
 const OPPOSING = new Set(['opposing', 'opponent', 'opponents', 'foe', 'foes', 'enemy', 'their', 'theirs', 'they', 'rival', 'wild']);
 const MINE = new Set(['i', 'im', 'ill', 'my', 'me', 'mine', 'we', 'our', 'ours']);
 /**
- * Pokémon are matched only among the dozen in the battle, so badly heard names can be let through
- * ("carbonite" for Corviknight, "really boom" for Rillaboom), with common words kept out.
+ * Pokémon are matched among the dozen in the battle, by spelling: a letter or two misread, no more. They were matched by
+ * sound too while the battle was said aloud, and a word of a line could then be one on the bench, come in where there was
+ * a place free: "It traced…" a Torkoal, "…any moves its target shares with it!" an Annihilape. Of 11,671 lines read off
+ * the screen by 31 Dec, 70 read differently by spelling alone with a place free, every one of them for the better.
  */
-const NAMES: MatchOptions = {consonants: true, stop: COMMON_WORDS, prefix: true};
+const NAMES: MatchOptions = {spelling: true, stop: COMMON_WORDS};
+const NAME_MIN = 0.7;
 const USED = new Set(['used', 'uses', 'use', 'using']);
 const BEFORE_HP = new Set(['at', 'to', 'down', 'is', 'has', 'now', 'on', 'with', 'left', 'hp', 'health']);
 const AFTER_HP = new Set(['percent', 'hp', 'left']);
@@ -474,7 +477,7 @@ export function parseNarration(text: string, env: ParseEnv): NarrationEvent[] {
   }
   const benched = (ref: MonRef) => !live.active[ref.side].includes(ref.slot) && (live.mons[`${ref.side}${ref.slot}`]?.hp ?? 1) > 0;
   const nameAt = (at: number, side: SideID) => {
-    const m = matchAt(words, at, names[side], 0.6, 0.12, NAMES);
+    const m = matchAt(words, at, names[side], NAME_MIN, 0.12, NAMES);
     // A name doesn't run over the words of a line ("c.c. withdrew Avalugg!" read as one long Avalugg).
     for (let k = at + 1; m && k < at + m.len; k++) if (phraseAt(words, k) || USED.has(words[k])) return null;
     return m;

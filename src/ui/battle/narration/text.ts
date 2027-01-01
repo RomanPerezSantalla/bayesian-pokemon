@@ -48,32 +48,6 @@ export function sound(s: string): string {
     .replace(/(.)e$/, '$1');
 }
 
-const CONSONANT: Record<string, number> = {
-  b: 1, f: 1, p: 1, v: 1, c: 2, g: 2, j: 2, k: 2, q: 2, s: 2, x: 2, z: 2, d: 3, t: 3, l: 4, m: 5, n: 5, r: 6,
-};
-
-/**
- * The consonant sounds of a squash()ed name, in order (Soundex's classes, never cut short).
- * Vowels and word breaks go wrong far more than consonants, so "carbonite" and "corviknight"
- * come out nearly alike, "really boom" and "rillaboom" exactly.
- */
-export function consonants(s: string): string {
-  s = s.replace(/^gh/, 'g').replace(/gh/g, '').replace(/ph/g, 'f').replace(/dg/g, 'j').replace(/^kn/, 'n').replace(/^wr/, 'r');
-  let out = /^[aeiouy]/.test(s) ? 'a' : '';
-  let prev = 0;
-  for (const ch of s) {
-    const c = CONSONANT[ch];
-    if (!c) {
-      // A vowel between two alike consonants keeps both ("tat"); h and w don't.
-      if ('aeiouy'.includes(ch)) prev = 0;
-      continue;
-    }
-    if (c !== prev) out += c;
-    prev = c;
-  }
-  return out;
-}
-
 const memo = (fn: (s: string) => string) => {
   const cache = new Map<string, string>();
   return (s: string) => {
@@ -83,11 +57,10 @@ const memo = (fn: (s: string) => string) => {
   };
 };
 const soundOf = memo(sound);
-const consonantsOf = memo(consonants);
 
 /**
- * Words that don't start a Pokémon's name: the ones said around names ("opponent sent … and …",
- * "I brought …"), which a lenient match would otherwise take for a short name.
+ * Words that don't start a Pokémon's name: the ones written around names ("Kim sent out … and …"), which a lenient
+ * match would otherwise take for a short name.
  */
 export const COMMON_WORDS: ReadonlySet<string> = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'so', 'to', 'of', 'in', 'on', 'at', 'for', 'from', 'with', 'by', 'up', 'down',
@@ -100,27 +73,16 @@ export const COMMON_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 export interface MatchOptions {
-  /**
-   * Also compare consonant sounds: for a handful of names (the Pokémon in a battle, your team),
-   * where it rescues badly heard ones. Among hundreds it matches unrelated names, so not there.
-   */
-  consonants?: boolean;
+  /** By spelling alone, not by sound too: text read off the screen has letters wrong, never another word that sounds alike. */
+  spelling?: boolean;
   /** Words a name can't start with ("and", "brought"): common words would otherwise match short names. */
   stop?: ReadonlySet<string>;
-  /** A word of 4+ letters that starts only one name ("corvi") names it. */
-  prefix?: boolean;
 }
 
-/** How alike a heard word is to a name: by spelling, or by sound, whichever is closer. */
-function likeness(heard: string, key: string, opts: MatchOptions): number {
-  const close = Math.max(similarity(heard, key), similarity(soundOf(heard), soundOf(key)));
-  if (!opts.consonants) return close;
-  const a = consonantsOf(heard);
-  const b = consonantsOf(key);
-  if (a.length < 3 || b.length < 3) return close;
-  const c = similarity(a, b);
-  // Consonants alone, with the spelling far off, only when they agree closely ("carbonite", not "brought").
-  return close >= 0.5 || c >= 0.72 ? Math.max(close, c * 0.95) : close;
+/** How alike a word read is to a name: by spelling, or (unless `spelling`) by sound, whichever is closer. */
+function likeness(read: string, key: string, opts: MatchOptions): number {
+  const close = similarity(read, key);
+  return opts.spelling ? close : Math.max(close, similarity(soundOf(read), soundOf(key)));
 }
 
 export interface Named<T> {
@@ -162,11 +124,6 @@ export function rankAt<T>(words: string[], i: number, cands: Named<T>[], opts: M
       const possessive = forms.length > 1 && similarity(forms[1], c.key) > similarity(forms[0], c.key);
       keep(c.value, n, Math.max(...scores) + (c.bonus ?? 0), possessive, forms.includes(c.key));
     }
-  }
-  if (opts.prefix) {
-    const w = words[i] ?? '';
-    const starts = w.length >= 4 ? cands.filter(c => w.length >= c.key.length * 0.4 && (c.key.startsWith(w) || soundOf(c.key).startsWith(soundOf(w)))) : [];
-    if (starts.length && starts.every(c => c.value === starts[0].value)) keep(starts[0].value, 1, 0.8 + (starts[0].bonus ?? 0));
   }
   return [...best.values()].sort((a, b) => b.score - a.score || b.len - a.len);
 }

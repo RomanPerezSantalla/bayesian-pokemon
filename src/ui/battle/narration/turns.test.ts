@@ -1795,6 +1795,28 @@ describe('the 3–5 Dec games (review, 6 Dec)', () => {
     expect(parseNarration('Kim withdrew Heatran!', {battle: r.b, gen, mons: undefined})).toEqual([expect.objectContaining({kind: 'withdraw', mon: {side: 'opp', slot: 3}})]);
   });
 
+  it("a word of a line isn't one on the bench come in, with a place free, though it sounds like its name", () => {
+    const free = (third: string) => {
+      const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Florges', 'Kingambit', third]});
+      r.b.live.mons.opp1.hp = 0;
+      return r;
+    };
+    const sentIn = (third: string, line: string) =>
+      parseNarration(line, {battle: free(third).b, gen, mons: undefined}).flatMap(e => (e.kind === 'sendOut' ? [e.mon] : []));
+    expect(sentIn('Heatran', 'Incineroar had its energy drained!')).toEqual([]);
+    expect(sentIn('Regieleki', 'The opposing Florges was damaged by the recoil!')).toEqual([]);
+    expect(sentIn('Dragonite', 'Pointed stones dug into Incineroar!')).toEqual([]);
+    expect(sentIn('Torkoal', "It traced Incineroar's Intimidate!")).toEqual([]);
+    expect(sentIn('Annihilape', 'The opposing Florges sealed any moves its target shares with it!')).toEqual([]);
+    // One that is named comes in, a letter of it misread or not.
+    for (const name of ['Heatran', 'Heatrar', 'Heatan']) expect(sentIn('Heatran', `Kim sent out ${name}!`)).toEqual([{side: 'opp', slot: 2}]);
+    const r = free('Heatran');
+    // In the battle itself: the turn goes on, and no one has come in.
+    r.read('The opposing Florges used Draining Kiss!', 'Incineroar had its energy drained!');
+    expect(r.b.live.active.opp).toEqual([0, 1]);
+    expect(r.b.turn).toBe(1);
+  });
+
   it("one of yours using a move its saved set lacks: logged all the same, and said once (a Regieleki's Volt Switch)", () => {
     const r = rig({me: [0, 1], opp: [0, 1]});
     r.read('Incineroar used Flare Blitz!');
