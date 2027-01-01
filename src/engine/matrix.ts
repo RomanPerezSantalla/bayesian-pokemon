@@ -14,6 +14,7 @@
  * from full HP, Disguise, a Sitrus or Oran Berry, a resist berry used up, Leftovers, Multiscale gone after the first
  * hit, Knock Off taking the item, the attacker's own stat drops and rises (Draco Meteor, Make It Rain, Torch Song), and
  * Speed going up or down a stage a use, so the order can change from turn to turn (Scale Shot, Flame Charge, Icy Wind).
+ * An Aegislash is hit in its Shield forme till it has attacked, in its Blade forme from then on (Stance Change).
  * Not counted: Protect, switching, the partners, status moves, recovery, Trick Room and Tailwind, recoil and contact
  * damage, a move's other second effects (burns, flinches; Defiant against a Speed drop), Fake Out. So where yours has a
  * Focus Sash or Sturdy, your chance should something break it first (a Fake Out, a hit from its partner) is given too.
@@ -140,8 +141,13 @@ export interface Target {
 
 /** One attack, used turn after turn. */
 export interface Shot {
-  /** Its damage in HP, as likely as each: on full HP or not (Multiscale), the target holding its item or not (eaten, knocked off). */
-  dist(full: boolean, held: boolean): Map<number, number>;
+  /**
+   * Its damage in HP, as likely as each: on full HP or not (Multiscale), the target holding its item or not (eaten,
+   * knocked off), an Aegislash in its Blade forme or not.
+   */
+  dist(full: boolean, held: boolean, blade: boolean): Map<number, number>;
+  /** An Aegislash hit: the first use that finds it in its Blade forme, 0 where it attacks first, 1 where it's hit first. */
+  bladeFrom?: number;
   /** Its type as it lands, and the type multiplier (0: nothing lands). */
   type: string;
   eff: number;
@@ -179,11 +185,11 @@ export function koWithin(t: Target, s: Shot, n = MATRIX_USES): number[] {
   let states = new Map<number, number>([[code(start, t.item !== '', disguised && !s.breaks && !t.worn), 1]]);
   // Each case's rolls, least first, with the chance of each roll or a bigger one (the KOs taken in one go).
   const sorted = new Map<number, {d: number[]; q: number[]; tail: number[]}>();
-  const rollsOf = (full: boolean, held: boolean) => {
-    const k = (full ? 2 : 0) + (held ? 1 : 0);
+  const rollsOf = (full: boolean, held: boolean, blade: boolean) => {
+    const k = (blade ? 4 : 0) + (full ? 2 : 0) + (held ? 1 : 0);
     let r = sorted.get(k);
     if (!r) {
-      const pairs = [...s.dist(full, held)].sort((a, b) => a[0] - b[0]);
+      const pairs = [...s.dist(full, held, blade)].sort((a, b) => a[0] - b[0]);
       const tail = new Array<number>(pairs.length + 1).fill(0);
       for (let i = pairs.length - 1; i >= 0; i--) tail[i] = tail[i + 1] + pairs[i][1];
       r = {d: pairs.map(x => x[0]), q: pairs.map(x => x[1]), tail};
@@ -203,6 +209,7 @@ export function koWithin(t: Target, s: Shot, n = MATRIX_USES): number[] {
     };
     const f = s.scale[k] ?? s.scale[s.scale.length - 1] ?? 1;
     const dmg = (d0: number) => (f === 1 ? d0 : Math.floor(d0 * f));
+    const blade = s.bladeFrom !== undefined && k >= s.bladeFrom;
     for (const [c, p0] of states) {
       const hp0 = Math.floor(c / 4);
       const held0 = (c & 2) !== 0;
@@ -218,7 +225,7 @@ export function koWithin(t: Target, s: Shot, n = MATRIX_USES): number[] {
         add(hp0 - Math.floor(max / 8), held0, false, pHit);
         continue;
       }
-      const r = rollsOf(hp0 === max, held0);
+      const r = rollsOf(hp0 === max, held0, blade);
       // From full HP a Focus Sash or Sturdy holds; a Focus Band may, from any HP.
       const holds = (hp0 === max && (sturdy || (sash && held0))) || (band && held0);
       // The rolls that take all it has left, unless something holds: at once.
@@ -265,6 +272,16 @@ export function koWithin(t: Target, s: Shot, n = MATRIX_USES): number[] {
 }
 
 const NEVER: readonly number[] = [0, 0, 0, 0];
+
+/** Stance Change: one it's hit as in its Shield forme till it attacks, in its Blade forme after (calc.ts). */
+const stanceChanges = (species: string) => /^aegislash/.test(toID(species));
+
+/**
+ * The KO chances on a Pokémon that moves first on the first turn as likely as `first`: `ko` where it's hit first,
+ * `blade` where it has attacked by then (an Aegislash, in its Blade forme for that hit too; any other has none).
+ */
+const stanced = (ko: readonly number[], blade: readonly number[] | undefined, first: number): readonly number[] =>
+  (!blade || first <= 0 ? ko : first >= 1 ? blade : ko.map((q, i) => q * (1 - first) + blade[i] * first));
 
 /**
  * Your chance to win a duel: your KO chances within 1..4 uses `a`, theirs `b`, and how likely you move first (every
@@ -566,43 +583,47 @@ export function matchupCell(
   };
 
   /** One of your attacks on one of its sets: the first hit's calc, and its KO chances. */
-  const myShot = (ti: TurnInfo, x: string, jv: JointView): {calc: DamageOutcome; ko: number[]} | null => {
+  const myShot = (ti: TurnInfo, x: string, jv: JointView): {calc: DamageOutcome; ko: number[]; blade?: {calc: DamageOutcome; ko: number[]}} | null => {
     const a = ti.mine.get(x);
     if (!a) return null;
     const v = jv.v;
     const rel = usesAllStats(v.ability) ? ALL_STATS : relevantStats(gen, x, 'defender', '');
     const cls = a.classes.get(`${jv.forme}|${v.item}`) ?? v.item;
     const at = `m|${ti.id}|${x}|${jv.forme}|${v.pre}|${rel.map(i => v.stats[i]).join('/')}|${v.ability}`;
-    const calc = (full: boolean, held: boolean) => {
+    const calc = (full: boolean, held: boolean, blade = false) => {
       const c = held ? cls : 'n';
       const soft = !full && FULL_HP_SHIELDS.has(v.ability);
-      const key = `${at}|${c}|${soft ? 'f' : 'F'}`;
+      const key = `${at}|${c}|${soft ? 'f' : 'F'}${blade ? 'b' : ''}`;
       let r = calcs.get(key);
       if (!r) {
         const spec = c === 'n' ? {...v.spec, item: NO_ITEM} : v.spec;
-        r = runCalc(gen, ti.attacker, makePokemon(gen, spec, ti.opp, 0, soft ? v.stats[0] - 1 : v.stats[0]), a.mv, ti.fieldMe);
+        r = runCalc(gen, ti.attacker, makePokemon(gen, spec, blade ? {...ti.opp, blade} : ti.opp, 0, soft ? v.stats[0] - 1 : v.stats[0]), a.mv, ti.fieldMe);
         calcs.set(key, r);
       }
       return r;
     };
     const first = calc(true, true);
     const item = ti.opp.itemGone ? '' : v.item;
-    const koKey = `${at}|${cls}|${item}`;
-    let ko = kos.get(koKey);
-    if (!ko) {
+    const koOf = (bladeFrom?: number) => {
+      const koKey = `${at}|${cls}|${item}|${bladeFrom ?? ''}`;
+      const known = kos.get(koKey);
+      if (known) return known;
       const types: readonly string[] = gen.species.get(toID(v.spec.species))?.types ?? [];
       const heal = item === 'Leftovers' || (item === 'Black Sludge' && types.includes('Poison')) ? Math.floor(v.stats[0] / 16) : 0;
-      ko = koWithin({maxHP: v.stats[0], item, ability: v.ability, heal}, {
-        dist: (full, held) => calc(full, held).dist, type: first.moveType, eff: effOf(first), once: a.once, breaks: a.breaks,
-        acc: a.acc, sure: a.sure, scale: a.scale, knocks: a.knocks,
+      const ko = koWithin({maxHP: v.stats[0], item, ability: v.ability, heal}, {
+        dist: (full, held, blade) => calc(full, held, blade).dist, type: first.moveType, eff: effOf(first), once: a.once, breaks: a.breaks,
+        acc: a.acc, sure: a.sure, scale: a.scale, knocks: a.knocks, bladeFrom,
       });
       kos.set(koKey, ko);
-    }
-    return {calc: first, ko};
+      return ko;
+    };
+    if (!stanceChanges(v.spec.species)) return {calc: first, ko: koOf()};
+    return {calc: first, ko: koOf(1), blade: {calc: calc(true, true, true), ko: koOf(0)}};
   };
 
   /** One of its attacks, from one of its sets, on yours: the first hit's calc, and its KO chances (yours hit before too). */
-  const theirShot = (ti: TurnInfo, m: string, jv: JointView): {calc: DamageOutcome; ko: number[]; worn?: number[]; acc: number} | null => {
+  type TheirShot = {calc: DamageOutcome; ko: number[]; worn?: number[]; acc: number; blade?: {calc: DamageOutcome; ko: number[]; worn?: number[]}};
+  const theirShot = (ti: TurnInfo, m: string, jv: JointView): TheirShot | null => {
     const a = ti.theirs.get(m);
     if (!a) return null;
     const v = jv.v;
@@ -611,13 +632,13 @@ export function matchupCell(
     const at = `t|${ti.id}|${m}|${jv.forme}|${v.pre}|${rel.map(i => v.stats[i]).join('/')}|${cls}|${v.ability}`;
     let attacker: Pokemon | undefined;
     const user = () => (attacker ??= makePokemon(gen, cls === 'n' ? {...v.spec, item: NO_ITEM} : v.spec, {...ti.opp, blade: true}, 0, v.stats[0]));
-    const calc = (full: boolean, held: boolean) => {
+    const calc = (full: boolean, held: boolean, blade = false) => {
       const soft = !full && FULL_HP_SHIELDS.has(ti.target.ability);
-      const key = `${at}|${held ? 'h' : 'b'}|${soft ? 'f' : 'F'}`;
+      const key = `${at}|${held ? 'h' : 'b'}|${soft ? 'f' : 'F'}${blade ? 'b' : ''}`;
       let r = calcs.get(key);
       if (!r) {
-        const def = held && !soft ? ti.defender
-          : makePokemon(gen, held ? ti.spec : {...ti.spec, item: NO_ITEM}, ti.me, 0, soft ? ti.myMax - 1 : undefined);
+        const def = held && !soft && !blade ? ti.defender
+          : makePokemon(gen, held ? ti.spec : {...ti.spec, item: NO_ITEM}, blade ? {...ti.me, blade} : ti.me, 0, soft ? ti.myMax - 1 : undefined);
         r = runCalc(gen, user(), def, a.mv, ti.fieldOpp);
         calcs.set(key, r);
       }
@@ -632,17 +653,20 @@ export function matchupCell(
       if (shot) return shot;
       const u = user();
       return (shot = {
-        dist: (full, held) => calc(full, held).dist, type: first.moveType, eff: effOf(first), once: hitsOnce(a.mv, u),
+        dist: (full, held, blade) => calc(full, held, blade).dist, type: first.moveType, eff: effOf(first), once: hitsOnce(a.mv, u),
         breaks: u.hasAbility(...MOLD_BREAKERS), acc, sure: a.sure,
         scale: selfScale(gen, m, v.ability, item, a.stat ? ti.opp.boosts[a.stat] ?? 0 : 0), knocks: a.knocks,
       });
     };
-    let ko = kos.get(koKey);
-    if (!ko) kos.set(koKey, (ko = koWithin(ti.target, shotOf())));
-    if (!ti.worn) return {calc: first, ko, acc};
-    let worn = kos.get(`${koKey}|w`);
-    if (!worn) kos.set(`${koKey}|w`, (worn = koWithin(ti.worn, shotOf())));
-    return {calc: first, ko, worn, acc};
+    const koOf = (t: Target, bladeFrom?: number) => {
+      const key = `${koKey}|${t.worn ? 'w' : ''}|${bladeFrom ?? ''}`;
+      let ko = kos.get(key);
+      if (!ko) kos.set(key, (ko = koWithin(t, {...shotOf(), bladeFrom})));
+      return ko;
+    };
+    const both = (bladeFrom?: number) => ({ko: koOf(ti.target, bladeFrom), ...(ti.worn ? {worn: koOf(ti.worn, bladeFrom)} : {})});
+    if (!stanceChanges(ti.spec.species)) return {calc: first, acc, ...both()};
+    return {calc: first, acc, ...both(1), blade: {calc: calc(true, true, true), ...both(0)}};
   };
 
   // Their sets, pooled on all they are.
@@ -668,6 +692,8 @@ export function matchupCell(
     w: number; first: number; speed: number; scarf: boolean; mine: readonly number[][]; myPr: number[]; theirs: readonly number[][]; theirPr: number[];
     /** Its attacks' KO chances on yours hit before (where yours has a Focus Sash or Sturdy). */
     theirsWorn?: readonly number[][];
+    /** The same on an Aegislash that attacks first (see stanced): yours on theirs, theirs on yours. */
+    blade: {mine: (number[] | undefined)[]; theirs: (number[] | undefined)[]; theirsWorn: (number[] | undefined)[]};
     /** Its attacks' damage on average, their first use (accuracy counted), as a share of yours's HP. */
     hard: number[];
     /** Who moves first with your attack `x` against its `k`: priority, then Speed (turn by turn where one changes). */
@@ -687,24 +713,24 @@ export function matchupCell(
     const t = turnOf(v.ability, v.has ? v.item : '');
     const ti = infoOf(t);
     const s = oppOrderKey(lctx, B.space, jv.h, oppRef, 'Tackle', t, ti.speeds)[1];
-    const mineK = myNames.map((x, k) => {
+    const first = ti.speed > s ? 1 : ti.speed < s ? 0 : 0.5;
+    const myPr = myNames.map(x => ti.mine.get(x)?.pr ?? 0);
+    // An attack's first hit and KO chances as shown, its target moving first as likely as `f` (an Aegislash, as Blade then).
+    const tally = (a: {ko: number[]; calcs: Map<DamageOutcome, number>}, shot: {calc: DamageOutcome; ko: number[]; blade?: {calc: DamageOutcome; ko: number[]}}, f: number) => {
+      const b = shot.blade ? f : 0;
+      if (b < 1) a.calcs.set(shot.calc, (a.calcs.get(shot.calc) ?? 0) + jv.w * (1 - b));
+      if (shot.blade && b > 0) a.calcs.set(shot.blade.calc, (a.calcs.get(shot.blade.calc) ?? 0) + jv.w * b);
+      const ko = stanced(shot.ko, shot.blade?.ko, b);
+      for (let i = 0; i < MATRIX_USES; i++) a.ko[i] += jv.w * ko[i];
+    };
+    const myShots = myNames.map((x, k) => {
       const shot = myShot(ti, x, jv);
-      if (!shot) return NEVER as number[];
-      const a = myAgg[k];
-      a.calcs.set(shot.calc, (a.calcs.get(shot.calc) ?? 0) + jv.w);
-      for (let i = 0; i < MATRIX_USES; i++) a.ko[i] += jv.w * shot.ko[i];
-      return shot.ko;
+      if (shot) tally(myAgg[k], shot, myPr[k] > 0 ? 0 : 1 - first);
+      return shot;
     });
+    const mineK = myShots.map(shot => shot?.ko ?? (NEVER as number[]));
     const shots = theirList.map(({name: m}) => theirShot(ti, m, jv));
     const hard = shots.map(shot => (shot ? (shot.acc * meanDamage(shot.calc)) / shot.calc.maxHP : 0));
-    const theirsK = shots.map((shot, k) => {
-      if (!shot) return NEVER as number[];
-      const a = theirAgg[k];
-      a.calcs.set(shot.calc, (a.calcs.get(shot.calc) ?? 0) + jv.w);
-      for (let i = 0; i < MATRIX_USES; i++) a.ko[i] += jv.w * shot.ko[i];
-      a.acc += jv.w * shot.acc;
-      return shot.ko;
-    });
     const theirsWorn = ti.worn ? shots.map(shot => shot?.worn ?? (NEVER as number[])) : undefined;
     const theirPr = theirList.map(({name: m}) => {
       const key = `${m}|${v.ability}`;
@@ -712,7 +738,13 @@ export function matchupCell(
       if (pr === undefined) ti.prs.set(key, (pr = movePriority(gen, m, v.ability, true, t.field)));
       return pr;
     });
-    const myPr = myNames.map(x => ti.mine.get(x)?.pr ?? 0);
+    const theirsK = shots.map((shot, k) => {
+      if (!shot) return NEVER as number[];
+      tally(theirAgg[k], shot, theirPr[k] > 0 ? 0 : first);
+      theirAgg[k].acc += jv.w * shot.acc;
+      return shot.ko;
+    });
+    const blade = {mine: myShots.map(shot => shot?.blade?.ko), theirs: shots.map(shot => shot?.blade?.ko), theirsWorn: shots.map(shot => shot?.blade?.worn)};
     const scarf = v.has && v.item === 'Choice Scarf';
     // Speed turn by turn: Scale Shot's rises, Icy Wind's drops (as each side's ability and item take them).
     const myAb = ti.spec.ability ?? '';
@@ -723,7 +755,7 @@ export function matchupCell(
       const them = takenShift(theirShifts[k].self, v.ability, theirItem, false) + takenShift(myShifts[x].target, v.ability, theirItem, true);
       return speedOrder(ti.speed, s, me, them);
     }));
-    rows.push({w: jv.w, first: ti.speed > s ? 1 : ti.speed < s ? 0 : 0.5, speed: s, scarf, mine: mineK, myPr, theirs: theirsK, ...(theirsWorn ? {theirsWorn} : {}), theirPr, hard, order});
+    rows.push({w: jv.w, first, speed: s, scarf, mine: mineK, myPr, theirs: theirsK, ...(theirsWorn ? {theirsWorn} : {}), theirPr, hard, order, blade});
     speeds.set(s, (speeds.get(s) ?? 0) + jv.w);
     if (scarf) scarfSpeeds.set(s, (scarfSpeeds.get(s) ?? 0) + jv.w);
     formeW.set(v.spec.species, (formeW.get(v.spec.species) ?? 0) + jv.w);
@@ -742,13 +774,20 @@ export function matchupCell(
    * Your chance with your `x` on one of its sets (`i`), its attacks as likely as `p` has them; `uses` gets how likely
    * each is the one it uses, `lost` how much of your loss each brings; `worn`: yours hit before (`myBroken`).
    */
+  /** How likely yours moves first on the first turn, with your `x` against its `k`. */
+  const opens = (r: Row, x: number, k: number) => {
+    const o = x >= 0 ? r.order[x][k] : 0;
+    return typeof o === 'number' ? o : o[0];
+  };
   type Tally = {uses?: number[]; lost?: number[]; worn?: boolean};
   const duel = (i: number, x: number, p: readonly number[], {uses, lost, worn}: Tally = {}): number => {
     const r = rows[i];
     const mineKo = x >= 0 ? r.mine[x] : NEVER;
-    const theirs = (worn && r.theirsWorn) || r.theirs;
+    const mine = r.theirs.map((_, k) => (x >= 0 ? stanced(mineKo, r.blade.mine[x], 1 - opens(r, x, k)) : NEVER));
+    const bare = worn && !!r.theirsWorn;
+    const theirs = (bare ? r.theirsWorn! : r.theirs).map((ko, k) => stanced(ko, (bare ? r.blade.theirsWorn : r.blade.theirs)[k], opens(r, x, k)));
     const hk = (worn && harderWorn[i]) || harder[i];
-    const wins = theirs.map((ko, k) => duelWin(mineKo, ko, x >= 0 ? r.order[x][k] : 0));
+    const wins = theirs.map((ko, k) => duelWin(mine[k], ko, x >= 0 ? r.order[x][k] : 0));
     const order = wins.map((_, k) => k).sort((a, b) => wins[a] - wins[b] || hk[b] - hk[a] || r.hard[b] - r.hard[a]);
     let w = 0;
     let none = 1;
@@ -756,7 +795,7 @@ export function matchupCell(
       const q = none * p[k];
       if (uses) uses[k] += r.w * q;
       // Lost: it KOs yours first (a draw, neither KO'd within four, is no one's).
-      if (lost) lost[k] += r.w * q * (1 - wins[k] - 0.5 * (1 - mineKo[MATRIX_USES - 1]) * (1 - theirs[k][MATRIX_USES - 1]));
+      if (lost) lost[k] += r.w * q * (1 - wins[k] - 0.5 * (1 - mine[k][MATRIX_USES - 1]) * (1 - theirs[k][MATRIX_USES - 1]));
       w += q * wins[k];
       none *= 1 - p[k];
     }
@@ -776,12 +815,13 @@ export function matchupCell(
   // How likely it has KO'd yours within 1..4 uses: per set, the attack that does it soonest of those it has.
   const threat = [0, 0, 0, 0];
   for (const r of rows) {
+    const theirs = r.theirs.map((ko, k) => stanced(ko, r.blade.theirs[k], opens(r, best, k)));
     for (let i = 0; i < MATRIX_USES; i++) {
-      const order = r.theirs.map((_, k) => k).sort((a, b) => r.theirs[b][i] - r.theirs[a][i]);
+      const order = theirs.map((_, k) => k).sort((a, b) => theirs[b][i] - theirs[a][i]);
       let none = 1;
       let t = 0;
       for (const k of order) {
-        t += none * shares[k] * r.theirs[k][i];
+        t += none * shares[k] * theirs[k][i];
         none *= 1 - shares[k];
       }
       threat[i] += r.w * t;

@@ -47,6 +47,15 @@ describe('hits until a KO', () => {
     close(koWithin(target(200, 'Focus Band'), shot(250)), [0.9, 0.99, 0.999, 0.9999]);
   });
 
+  it('an Aegislash takes hits in its Shield forme till it attacks, in its Blade forme after', () => {
+    // 40 in Shield, 90 in Blade, on 200 HP.
+    const hit = (bladeFrom?: number) => shot(0, {dist: (_, __, blade) => new Map([[blade ? 90 : 40, 1]]), bladeFrom});
+    expect(koWithin(target(200), hit(1))).toEqual([0, 0, 1, 1]); // 40 + 90 + 90
+    expect(koWithin(target(180), hit(0))).toEqual([0, 1, 1, 1]); // it attacked first: 90 + 90
+    expect(koWithin(target(180), hit(1))).toEqual([0, 0, 1, 1]);
+    expect(koWithin(target(160), hit())).toEqual([0, 0, 0, 1]); // any other: 40 each
+  });
+
   it('Disguise takes the first hit for an eighth of its HP, not through Mold Breaker', () => {
     // 160 - 20 = 140 left after the first: 150 KOs with the second, 130 with the third.
     expect(koWithin(target(160, '', 'Disguise'), shot(150))).toEqual([0, 1, 1, 1]);
@@ -262,4 +271,29 @@ Adamant Nature
     }
     expect([...cells.values()].some(c => c.swing.length > 0)).toBe(true);
   }, 120_000);
+});
+
+describe('Stance Change', () => {
+  const duel = (mine: string, foe: string) => {
+    const b = createBattle(fmt, parseTeam(mine), [foe], 'x');
+    return matchupCell(fmt, gen, b, computeBeliefs(fmt, b).mons, 0, 0)!;
+  };
+  const aegislash = (nature: string, ...moves: string[]) => `Aegislash @ Leftovers\nAbility: Stance Change\nLevel: 50\nEVs: 32 HP / 32 Atk\n${nature} Nature\n${moves.map(m => `- ${m}`).join('\n')}`;
+
+  it("yours: the first hit lands on its Shield forme if it's slower, on its Blade forme if it has attacked first", () => {
+    const slow = duel(aegislash('Brave', 'Iron Head'), 'Garchomp');
+    const first = duel(aegislash('Brave', 'Shadow Sneak'), 'Garchomp');
+    expect(first.threat[0]).toBeGreaterThan(slow.threat[0] + 0.3);
+    // Slower, it's in its Blade forme by the second hit.
+    expect(slow.threat[1]).toBeGreaterThan(0.8);
+  });
+
+  it('theirs: the same, from your side', () => {
+    const at = (evs: string, nature: string) => duel(`Kingambit @ Leftovers\nAbility: Defiant\nLevel: 50\nEVs: ${evs}\n${nature} Nature\n- Kowtow Cleave`, 'Aegislash').myMoves[0];
+    // Faster than nearly all of them, it hits the Shield; slower than some, the Blade of those.
+    const fast = at('32 Atk / 32 Spe', 'Adamant');
+    const slow = at('32 Atk', 'Brave');
+    expect(slow.ko[0]).toBeGreaterThan(fast.ko[0] + 0.1);
+    expect(fast.ko[1]).toBeGreaterThan(0.9);
+  });
 });
