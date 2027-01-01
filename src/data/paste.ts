@@ -55,6 +55,9 @@ function parseHeader(line: string): Pick<PokemonSet, 'nickname' | 'species' | 'g
   return {nickname, species, gender, item};
 }
 
+/** Names Showdown writes that the calc has under another: a team with a plain "Aegislash" couldn't start a battle. */
+const CALC_NAMES: Record<string, string> = {aegislash: 'Aegislash-Shield'};
+
 /** Parse Showdown's export format (what pokepast.es serves). */
 export function parseTeam(text: string): PokemonSet[] {
   const sets: PokemonSet[] = [];
@@ -66,7 +69,8 @@ export function parseTeam(text: string): PokemonSet[] {
       continue;
     }
     if (!cur) {
-      cur = {...parseHeader(line), evs: STAT_IDS.map(() => 0), ivs: STAT_IDS.map(() => 31), moves: []};
+      const head = parseHeader(line);
+      cur = {...head, species: CALC_NAMES[head.species.toLowerCase()] ?? head.species, evs: STAT_IDS.map(() => 0), ivs: STAT_IDS.map(() => 31), moves: []};
       sets.push(cur);
       continue;
     }

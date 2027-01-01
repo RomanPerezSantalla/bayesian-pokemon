@@ -1318,6 +1318,13 @@ describe('battle state', () => {
 });
 
 describe('paste parsing', () => {
+  it('a plain "Aegislash", as Showdown writes it, is the one the calc knows, and can start a battle', () => {
+    const [set] = parseTeam('Aegislash @ Leftovers\nAbility: Stance Change\nBrave Nature\n- Iron Head');
+    expect(set.species).toBe('Aegislash-Shield');
+    expect(parseTeam('Blade (Aegislash) @ Leftovers\n- Iron Head')[0]).toMatchObject({species: 'Aegislash-Shield', nickname: 'Blade'});
+    expect(() => createBattle(fmt, [set], ['Garchomp'], 'x')).not.toThrow();
+  });
+
   it('parses nicknames, gender, items, SPs and moves', () => {
     const [s] = parseTeam(`Bruno (Incineroar) (M) @ Sitrus Berry
 Ability: Intimidate
