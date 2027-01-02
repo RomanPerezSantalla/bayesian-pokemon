@@ -1091,8 +1091,9 @@ export class Narrator {
           this.edit({kind: 'itemGone', key: monKey(target)});
           return target.side === 'opp' ? [`${this.label(target)}: ${ev.item}`] : [];
         }
-        // Leftovers, Black Sludge: the end of the turn.
-        const ended = END_OF_TURN_ITEMS.has(ev.item) ? this.endPhase() : [];
+        // Leftovers, Black Sludge: the end of the turn. Not where a line only names what it holds, mid-turn: Poltergeist's
+        // ("…is about to be attacked by its Leftovers!", before its HP falls), Frisk's.
+        const ended = END_OF_TURN_ITEMS.has(ev.item) && ev.gone !== false ? this.endPhase() : [];
         const mon = ev.mon && this.popupOwner(ev.mon, 'item', ev.item);
         // One that goes with a hit (a berry, the Sash, Life Orb, Rocky Helmet): the move it was in.
         const withHit = !!ROW_ITEMS[ev.item] || RESIST_BERRY.test(ev.item) || ev.item === 'Life Orb' || ev.item === 'Rocky Helmet';

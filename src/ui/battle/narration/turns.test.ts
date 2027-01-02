@@ -2410,6 +2410,21 @@ describe('leads read wrong (14 Dec evening: the first turn split in two, every t
   });
 });
 
+describe("an item only named, mid-turn: a Leftovers in Poltergeist's line isn't the end of the turn", () => {
+  it("Poltergeist's target keeps its turn and its HP; its Leftovers' own pop-up ends the turn", () => {
+    const r = rig({me: [0, 1], opp: [0, 1]}, {preview: ['Dondozo', 'Whimsicott', 'Primarina', 'Rillaboom']});
+    const turn = r.b.turn;
+    r.read('Incineroar used Poltergeist!', 'The opposing Dondozo is about to be attacked by its Leftovers!');
+    expect(r.b.turn).toBe(turn);
+    expect(r.b.events.some(e => e.kind === 'reveal' && e.what === 'item' && e.value === 'Leftovers')).toBe(true);
+    r.read('The opposing Dondozo 70', "The opposing Dondozo's Leftovers");
+    expect(r.b.turn).toBe(turn + 1);
+    const hit = r.b.events.find((e): e is ActionEvent => e.kind === 'action' && e.move === 'Poltergeist')!;
+    expect(hit.hits[0]).toMatchObject({hpBefore: 100, hpAfter: 70});
+    expect(hit.hits[0].unread).toBeFalsy();
+  });
+});
+
 describe('the field timers the move-select screen shows in turn (14 Dec evening: a terrain gone from the board a turn early)', () => {
   it("every timer the box shows, each in its turn, read past the crowd behind it; a name read a letter wrong only for what's up", () => {
     expect(fieldTimer('Grassy TerrainH4/5')).toMatchObject({news: {what: 'terrain', value: 'Grassy'}, left: 4, total: 5});

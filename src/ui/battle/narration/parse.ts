@@ -79,7 +79,10 @@ export type NarrationEvent =
   | {kind: 'battleEnd'}
   /** "…lost some of its HP!": Life Orb recoil. */
   | {kind: 'recoil'; mon?: MonRef}
-  /** An item the game named. `gone`: it's gone now (popped, knocked off, eaten, flung…). */
+  /**
+   * An item the game named. `gone`: it's gone now (popped, knocked off, eaten, flung…); false: only named, still held
+   * (Poltergeist's line, Frisk's).
+   */
   | {kind: 'item'; mon?: MonRef; item: string; gone?: boolean; taken?: boolean}
   | {kind: 'ability'; mon: MonRef; ability: string}
   | {kind: 'mega'; mon?: MonRef; suffix?: string}
