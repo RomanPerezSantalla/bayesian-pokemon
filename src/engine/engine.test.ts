@@ -327,6 +327,16 @@ describe('published teams of their six (8 Dec)', () => {
     expect(Math.abs(p(g.items, 'Focus Sash') - (w + (1 - w) * p(plain.items, 'Focus Sash')))).toBeLessThan(0.02);
   });
 
+  it("a name the game doesn't have (a typo, another language) is as if the list hadn't told it; one written loosely is that one", () => {
+    const odd = kingambit(vs(), [team('list', {item: 'Occhialineri', moves: ['Kowtow Cleave', 'Sucker Punch', 'Iron Head', 'Danza Spada']})]);
+    expect(odd.items.some(i => i.name === 'Occhialineri')).toBe(false);
+    expect(odd.moves.some(m => m.name === 'Danza Spada')).toBe(false);
+    expect(p(odd.items, 'Focus Sash')).toBeLessThan(PUBLISHED_SETS.list);
+    // Not in its data: possible now, by its own name.
+    const loose = kingambit(vs(), [team('list', {item: 'rocky helmet'})]);
+    expect(p(loose.items, 'Rocky Helmet')).toBeGreaterThan(PUBLISHED_SETS.list - 0.02);
+  });
+
   it('a move of its set makes that set likelier; one it hasn\'t rules it out', () => {
     const before = p(kingambit(vs(), [team('paste')]).items, 'Focus Sash');
     const iron = kingambit(used(vs(), 'Iron Head'), [team('paste')]);

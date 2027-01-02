@@ -699,12 +699,22 @@ export interface PublishedShare {
   rs: Float64Array[];
 }
 
+/**
+ * A published set with its names as the game has them (lists are typed by hand: "rocky helmet"); one it doesn't have (a
+ * typo, "Occhialineri" on an Italian's list, another game's item) as if the list hadn't told it.
+ */
+const asInGame = (gen: Gen, s: PublishedSet): PublishedSet => ({
+  ...s, item: gen.items.get(toID(s.item ?? ''))?.name, ability: gen.abilities.get(toID(s.ability ?? ''))?.name,
+  moves: s.moves.flatMap(m => gen.moves.get(toID(m))?.name ?? []),
+});
+
 /** The sets published for one of theirs (its preview name), each as many times as it was. */
-function publishedSetsOf(fmt: FormatData, preview: string, teams: readonly PublishedTeam[]): PubSet[] {
+function publishedSetsOf(fmt: FormatData, gen: Gen, preview: string, teams: readonly PublishedTeam[]): PubSet[] {
   const out = new Map<string, PubSet>();
   for (const t of teams) {
-    for (const s of t.sets) {
-      if (previewOf(fmt, s.species) !== preview) continue;
+    for (const listed of t.sets) {
+      if (previewOf(fmt, listed.species) !== preview) continue;
+      const s = asInGame(gen, listed);
       const key = JSON.stringify([t.source, toID(s.species), toID(s.item ?? ''), toID(s.ability ?? ''), s.nature ?? '', s.sp ?? [], s.moves.map(toID).sort()]);
       const cur = out.get(key);
       if (cur) cur.w += t.n;
@@ -838,7 +848,7 @@ export function computeBeliefs(fmt: FormatData, battle: Battle, past: Battle[] =
     return {items: all(f => f.items), abilities: all(f => f.abilities), moves: all(f => f.moves), formes: all(f => f.formes)};
   });
   // Its published sets: what they hold, can do and the stat points they give are possible (however rare in the data).
-  const pubSets = previews.map(name => (name && published.length ? publishedSetsOf(fmt, name, published) : []));
+  const pubSets = previews.map(name => (name && published.length ? publishedSetsOf(fmt, gen, name, published) : []));
   const extras = shown.map((x, j) => {
     const pub = pubSets[j].map(p => p.set);
     if (!pub.length) return x;
