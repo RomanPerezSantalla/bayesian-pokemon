@@ -17,7 +17,8 @@
  * An Aegislash is hit in its Shield forme till it has attacked, in its Blade forme from then on (Stance Change). A power
  * that goes by HP left is what it is by then: its user's (Eruption, Dragon Energy and Water Spout fall as it's hit,
  * Flail rises) or its target's (Crush Grip), as Rage Fist's is by the hits taken. Once it has fallen below another
- * attack its user has, that one is used instead, if no Choice item locks it in.
+ * attack its user has, that one is used instead, if no Choice item locks it in; so is it once a Poltergeist's target has
+ * used up its item (a Sitrus Berry, a Focus Sash).
  * Not counted: Protect, switching, the partners, status moves, recovery, Trick Room and Tailwind, recoil and contact
  * damage, a move's other second effects (burns, flinches; Defiant against a Speed drop), Fake Out. So where yours has a
  * Focus Sash or Sturdy, your chance should something break it first (a Fake Out, a hit from its partner) is given too.
@@ -307,8 +308,8 @@ const goesBy = (move: string): string | undefined => {
   return id === 'ragefist' || POWER_BY_OWN_HP[id] ? id : undefined;
 };
 
-/** Attacks whose power falls as the duel goes on, so that another may do more by then. */
-const FALLS = new Set(['eruption', 'waterspout', 'dragonenergy', ...Object.keys(POWER_BY_TARGET_HP)]);
+/** Attacks whose power falls as the duel goes on, so that another may do more by then (Poltergeist fails once its target's item is used up). */
+const FALLS = new Set(['poltergeist', 'eruption', 'waterspout', 'dragonenergy', ...Object.keys(POWER_BY_TARGET_HP)]);
 
 /** Its user's other attacks, the strongest first: each one's damage, use by use, against the falling one's first; how likely it has it. */
 export type Instead = readonly {at: readonly number[]; p: number}[];
@@ -333,6 +334,13 @@ const insteadOf = (hit: number, others: readonly {hit: number; p: number; scale:
     .map(o => ({p: o.p, at: Array.from({length: MATRIX_USES}, (_, i) => Math.round((20 * o.hit * (o.scale[Math.max(0, i - 1)] ?? 1)) / hit) / 20)}))
     .filter(o => o.p > 0 && o.at.some(x => x > 0))
     .sort((a, b) => b.at[1] - a.at[1]));
+/** A Poltergeist once its target has used up its item: its user's other attack, as its first hit `first` scaled to that, or nothing. */
+const itemSpent = (first: DamageOutcome, instead: Instead): Map<number, number> => {
+  const f = orBetter(0, 0, instead);
+  const out = new Map<number, number>();
+  for (const [d, q] of first.dist) out.set(Math.floor(d * f), (out.get(Math.floor(d * f)) ?? 0) + q);
+  return out;
+};
 const insteadKey = (instead: Instead) => instead.map(o => `${o.at.join()}:${o.p.toFixed(2)}`).join(';');
 
 /** One attack of a duel: what it hits, and how many hits it lands a use. `id`: the same attack, the same. */
@@ -731,7 +739,7 @@ export function matchupCell(
       return (made = {
         id, on: {maxHP: v.stats[0], item, ability: v.ability, heal}, strikes: Math.max(1, a.mv.hits),
         shot: {
-          dist: (full, held, blade) => calc(full, held, blade).dist, type: first.moveType, eff: effOf(first), once: a.once, breaks: a.breaks,
+          dist: (full, held, blade) => (!held && toID(x) === 'poltergeist' ? itemSpent(first, instead) : calc(full, held, blade).dist), type: first.moveType, eff: effOf(first), once: a.once, breaks: a.breaks,
           acc: a.acc, sure: a.sure, scale: a.scale, knocks: a.knocks,
           ...(byTarget ? {byHP: (hp: number, max: number) => orBetter(byTarget(hp, max), 0, instead)} : {}),
         },
@@ -793,7 +801,7 @@ export function matchupCell(
       if (shot) return shot;
       const u = user();
       return (shot = {
-        dist: (full, held, blade) => calc(full, held, blade).dist, type: first.moveType, eff: effOf(first), once: hitsOnce(a.mv, u),
+        dist: (full, held, blade) => (!held && toID(m) === 'poltergeist' ? itemSpent(first, instead) : calc(full, held, blade).dist), type: first.moveType, eff: effOf(first), once: hitsOnce(a.mv, u),
         breaks: u.hasAbility(...MOLD_BREAKERS), acc, sure: a.sure,
         scale: selfScale(gen, m, v.ability, item, a.stat ? ti.opp.boosts[a.stat] ?? 0 : 0), knocks: a.knocks,
         ...(byTarget ? {byHP: (hp: number, max: number) => orBetter(byTarget(hp, max), 0, instead)} : {}),

@@ -349,6 +349,18 @@ describe('powers that go by how the duel has gone', () => {
     expect(grip('Crush Grip', 'Knock Off')).toMatchObject({move: 'Crush Grip'});
     expect(grip('Crush Grip', 'Knock Off').ko[1]).toBeGreaterThan(0.5);
   });
+
+  it('yours: Poltergeist fails once its target has eaten its berry, and another attack finishes it', () => {
+    const fmtOf = (item: string) => ({...fmt, id: `${fmt.id}-${item}`, species: {...fmt.species, Hippowdon: {...fmt.species.Hippowdon, items: [[item, 1]] as [string, number][], itemsOther: 0}}});
+    const hit = (item: string, ...moves: string[]) => {
+      const f = fmtOf(item);
+      const b = createBattle(f, parseTeam(one('Golurk @ Leftovers\nAbility: Iron Fist', 'Relaxed', '32 HP / 32 Def', ...moves)), ['Hippowdon'], 'x');
+      return matchupCell(f, gen, b, computeBeliefs(f, b).mons, 0, 0)!.myMoves.find(m => m.move === 'Poltergeist')!;
+    };
+    expect(hit('Choice Scarf', 'Poltergeist').ko[3]).toBeGreaterThan(0.5);
+    expect(hit('Sitrus Berry', 'Poltergeist').ko[3]).toBeLessThan(0.05);
+    expect(hit('Sitrus Berry', 'Poltergeist', 'Ice Punch').ko[3]).toBeGreaterThan(0.5);
+  });
 });
 
 describe('Stance Change', () => {

@@ -5,10 +5,12 @@ import {getGen} from '../data/dex';
 import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
-import {hitVerdict} from '../ui/battle/verdict';
+import {hitVerdict, noItemNote} from '../ui/battle/verdict';
 import {createBattle, helpingHandThisTurn} from './battle';
+import {makeField, makeMove, makePokemon, runCalc} from './calc';
 import {stateCtx} from './ctx';
 import {computeBeliefs} from './posterior';
+import {NO_ITEM, OTHER_ITEM} from './prior';
 import {myMoveInto, oppMoveInto, predictionSnapshot, spreadTargets, switchInTurn, whatIfSnapshot, type TheirSwitch} from './predict';
 import {disguiseUp, mySpec} from './likelihood';
 import {entryChange, entryEffect, myAbilityNow, myEntrySwitches} from './state';
@@ -470,6 +472,61 @@ describe('a spread move with one target left (5 Dec review)', () => {
     expect(spreadTargets(gen, fmt, alone, {side: 'me', slot: CHARIZARD}, 'Heat Wave')).toBe(1);
     expect(spreadTargets(gen, fmt, alone, {side: 'me', slot: KINGAMBIT}, 'Earthquake')).toBe(2);
     expect(spreadTargets(gen, fmt, snap, {side: 'opp', slot: 0}, 'Rock Slide')).toBe(2);
+  });
+});
+
+describe('Poltergeist fails on one that holds nothing: "no item", not "immune"', () => {
+  const polter = (foe: string) => {
+    const b = createBattle(fmt, TEAM.map((s, i) => (i === KINGAMBIT ? {...s, moves: ['Poltergeist']} : s)), [foe, 'Tinkaton', 'Farigiraf', 'Gardevoir', 'Torkoal', 'Pelipper'], 'poltergeist');
+    b.live.active = {me: [KINGAMBIT, CHARIZARD], opp: [0, 1]};
+    b.brought = [0, 1, 2, 3];
+    return b;
+  };
+
+  it('theirs: once its item is gone; a Normal type stays immune', () => {
+    const b = polter('Garchomp');
+    const held = myHit(b, 0, KINGAMBIT, 'Poltergeist');
+    expect(held.lo).toBeGreaterThan(0);
+    expect(hitVerdict(held, 100).text).not.toMatch(/item/);
+    b.live.mons.opp0 = {...b.live.mons.opp0, itemGone: true};
+    const gone = myHit(b, 0, KINGAMBIT, 'Poltergeist');
+    expect(gone).toMatchObject({hi: 0, ko: 0});
+    expect(hitVerdict(gone, 100)).toMatchObject({text: 'no item', cls: 'none fails', title: 'It holds no item: Poltergeist fails'});
+    // One given it since (Trick) is hit again.
+    b.live.mons.opp0 = {...b.live.mons.opp0, holds: 'Choice Scarf'};
+    expect(myHit(b, 0, KINGAMBIT, 'Poltergeist').noItem).toBeUndefined();
+    const normal = polter('Snorlax');
+    normal.live.mons.opp0 = {...normal.live.mons.opp0, itemGone: true};
+    expect(hitVerdict(myHit(normal, 0, KINGAMBIT, 'Poltergeist'), 100).text).toBe('immune');
+  });
+
+  it('theirs: how likely it came with none, the range what it does otherwise', () => {
+    const p = fmt.species.Talonflame.items.find(([n]) => n === NO_ITEM)![1];
+    const hit = myHit(polter('Talonflame'), 0, KINGAMBIT, 'Poltergeist');
+    expect(hit.noItem).toBeGreaterThan(p / 2);
+    expect(hit.noItem).toBeLessThan(p * 2);
+    expect(hit.lo).toBeGreaterThan(0);
+    expect(hitVerdict(hit, 100).text).toMatch(/KO/);
+    expect(noItemNote(hit)).toMatch(/^It may hold no item \(\d+%\): Poltergeist would fail$/);
+  });
+
+  it('yours: once its item is gone', () => {
+    const b = polter('Golurk');
+    expect(theirHit(b, 0, INDEEDEE, 'Poltergeist').noItem).toBeUndefined();
+    b.live.mons.me0 = {...b.live.mons.me0, itemGone: true};
+    expect(hitVerdict(theirHit(b, 0, KINGAMBIT, 'Poltergeist'), 100).text).toBe('no item');
+  });
+
+  it("an item the usage data doesn't name is held all the same: hit by Poltergeist, and harder by Knock Off", () => {
+    const into = (item: string, move: string) => {
+      const foe = {species: 'Garchomp', level: 50, nature: 'Serious', evs: [0, 0, 0, 0, 0, 0], item, ability: 'Rough Skin'};
+      const res = runCalc(gen, makePokemon(gen, {...foe, species: 'Golurk', item: 'Leftovers', ability: 'Iron Fist'}), makePokemon(gen, foe), makeMove(gen, move), makeField('doubles', createBattle(fmt, TEAM, ['Garchomp'], 'x').live.field, 'me'));
+      return Math.max(...res.dist.keys());
+    };
+    for (const move of ['Poltergeist', 'Knock Off']) {
+      expect(into(OTHER_ITEM, move)).toBe(into('Leftovers', move));
+      expect(into(OTHER_ITEM, move)).toBeGreaterThan(into(NO_ITEM, move));
+    }
   });
 });
 

@@ -32,6 +32,10 @@ export interface HitVerdict {
  * hits it takes (2HKO, 2–3HKO…), read off the 95% damage range. `cur` is in % of max HP.
  */
 export function hitVerdict(r: DamageMatchup, cur: number): HitVerdict {
+  const bare = r.noItem ?? 0;
+  if (bare >= 0.5) {
+    return {text: bare >= 0.995 ? 'no item' : `no item ${pct(bare)}`, cls: 'none fails', title: `${bare >= 0.995 ? 'It holds no item' : `It likely holds no item (${pct(bare)})`}: ${r.move} fails`};
+  }
   if (r.hi <= 0 && r.blocked) {
     return {text: 'blocked', cls: 'none', weak: true, title: 'A priority move can\'t reach it: Psychic Terrain shields it on the ground (or Armor Tail…)'};
   }
@@ -62,6 +66,12 @@ export function hitVerdict(r: DamageMatchup, cur: number): HitVerdict {
   if (most <= fewest) return {text: `${fewest}HKO`, cls, title, weak};
   if (most === fewest + 1) return {text: `${fewest}–${most}HKO`, cls, title, weak};
   return {text: `${fewest}+HKO`, cls, title, weak};
+}
+
+/** Poltergeist into one that may hold nothing (less likely than not: else it's the verdict), in words; else nothing. */
+export function noItemNote(r: DamageMatchup): string {
+  const bare = r.noItem ?? 0;
+  return bare >= 0.005 && bare < 0.5 ? `It may hold no item (${pct(bare)}): ${r.move} would fail` : '';
 }
 
 /** Who moves first, yours or theirs (same-priority moves), named so there's no "it" to decode. */

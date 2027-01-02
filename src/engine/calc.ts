@@ -3,7 +3,7 @@ import {Field, Move, Pokemon, calculate, type Result} from '@smogon/calc';
 import {getFinalSpeed, getMoveEffectiveness, isGrounded} from '@smogon/calc/dist/mechanics/util';
 import {STAT_IDS, isSpreadMove, move as dexMove, toID, type Gen} from '../data/dex';
 import {moveFx} from './moves';
-import {NO_ITEM, OTHER_ITEM} from './prior';
+import {NO_ITEM} from './prior';
 import type {FieldCondition, MonCondition, SideID} from './types';
 
 export interface MonSpec {
@@ -37,7 +37,9 @@ export const currentAbility = (cond: MonCondition | undefined, own: string | und
 export function makePokemon(gen: Gen, spec: MonSpec, cond?: MonCondition, alliesFainted = 0, curHP?: number) {
   const ability = currentAbility(cond, spec.ability);
   let item: string | undefined = spec.item;
-  if (!item || item === NO_ITEM || item === OTHER_ITEM) item = undefined;
+  // (One the data doesn't name, OTHER_ITEM, is still held: Poltergeist hits its holder, Knock Off does more, and the calc
+  // knows no effect of it.)
+  if (!item || item === NO_ITEM) item = undefined;
   const qp = !!ability && QP.has(ability);
   // A consumed Booster Energy keeps its boost until the holder leaves the field.
   if (cond?.itemGone && !(qp && item === 'Booster Energy' && cond.abilityOn)) item = undefined;
@@ -375,6 +377,9 @@ export function priorityBlocked(move: Move, defender: Pokemon, field: Field): bo
   return move.priority > 0
     && ((field.hasTerrain('Psychic') && isGrounded(defender, field)) || defender.hasAbility('Armor Tail', 'Queenly Majesty', 'Dazzling'));
 }
+
+/** Poltergeist fails on one that holds nothing (the calc has it do no damage): "no item", not "immune". */
+export const needsItem = (move: Move, defender: Pokemon): boolean => move.named('Poltergeist') && !defender.item;
 
 export function typeEffectiveness(gen: Gen, moveType: string, defTypes: readonly string[]) {
   const t = gen.types.get(toID(moveType));

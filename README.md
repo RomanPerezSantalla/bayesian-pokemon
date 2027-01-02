@@ -186,7 +186,9 @@ the square says how likely it holds one: *KO 28%* over *113–175%* reads *Sash 
 which hold one in the in-game data, on 28 Nov). Sturdy holds the same way, unless the attacker has Mold Breaker
 (Teravolt, Turboblaze): about *Sturdy 80%* on a Hisuian Avalugg, *Sturdy* on yours. A Mega Skarmory has none (its ability is
 Stalwart), so on one that may Mega Evolve this turn the odds are lower. A priority move Psychic Terrain stops (on one on the ground), or
-Armor Tail, Queenly Majesty or Dazzling, is *blocked*, not *immune*: its type would have it hit.
+Armor Tail, Queenly Majesty or Dazzling, is *blocked*, not *immune*: its type would have it hit. Poltergeist fails on a
+Pokémon that holds nothing: *no item*, in orange, once its item is used up or knocked off; where it may have come with
+none (a tenth of Talonflames, for Acrobatics), *No item 10%* under the square, and the range is what it does otherwise.
 A move the game rolls the hits of (Scale Shot, Rock Blast, Bullet Seed: two to five) is counted over every
 count, each as likely as the game makes it (two or three hits 35% each, four or five 15%; Skill Link always five;
 Triple Axel and Population Bomb stop at the first hit that misses), so its range is wide and its KO chance is the

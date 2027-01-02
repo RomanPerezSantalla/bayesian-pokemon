@@ -3,7 +3,7 @@ import {isDamagingMove, move as dexMove, toID, type Gen} from '../data/dex';
 import type {FormatData} from '../data/format';
 import type {Field, Move, Pokemon} from '@smogon/calc';
 import {
-  breaksMold, disguiseTakes, finalSpeed, heldItem, makeField, makeMove, makePokemon, priorityBlocked, runCalc, type DamageOutcome, type MonSpec,
+  breaksMold, disguiseTakes, finalSpeed, heldItem, makeField, makeMove, makePokemon, needsItem, priorityBlocked, runCalc, type DamageOutcome, type MonSpec,
 } from './calc';
 import {assuming} from './ctx';
 import {
@@ -311,6 +311,11 @@ export interface DamageMatchup {
   disguise?: number;
   /** No damage, though its type would have it hit: a priority move Psychic Terrain or Armor Tail stops (likeliest case). */
   blocked?: boolean;
+  /**
+   * Poltergeist: how likely its target holds nothing, so that it fails (`ko` has it so); the range is what it does where
+   * it holds something (0 where it can't).
+   */
+  noItem?: number;
   /** Shown for the move's name, where it's the move in some case (Round ×2), and why. */
   label?: string;
   note?: string;
@@ -341,13 +346,14 @@ const kindOf = (res: DamageOutcome, mv: Move, defender: Pokemon, field: Field) =
   return `${res.moveType}|${eff}${eff === 0 && res.effectiveness > 0 && priorityBlocked(mv, defender, field) ? '|b' : ''}`;
 };
 
-function summarize(move: string, points: [pct: number, w: number][], ko: number, total: number, kinds: Map<string, number>): DamageMatchup {
+/** `over`: the posterior mass of the points, where they aren't all of it. */
+function summarize(move: string, points: [pct: number, w: number][], ko: number, total: number, kinds: Map<string, number>, over = total): DamageMatchup {
   points.sort((a, b) => a[0] - b[0]);
   const q = (x: number) => {
     let c = 0;
     for (const [v, w] of points) {
       c += w;
-      if (c >= x * total) return v;
+      if (c >= x * over) return v;
     }
     return points.length ? points[points.length - 1][0] : 0;
   };
@@ -575,11 +581,11 @@ function attackStat(gen: Gen, move: string): BoostID | undefined {
 
 /**
  * `saved`, `held`: the chance a Focus Sash it holds, or Sturdy, stops a KO (theirs at full HP). `decoy`: its Disguise takes
- * the hit. `byHits`: a move the
- * game rolls the hits of, each count's chance and rolls (`rolls` being them all).
+ * the hit. `fails`: Poltergeist, on one that holds nothing. `byHits`: a move the game rolls the hits of, each count's
+ * chance and rolls (`rolls` being them all).
  */
 type Calc = {
-  rolls: [number, number][]; ko: number; saved?: number; held?: number; decoy?: boolean; kind: string; byHits?: {n: number; p: number; rolls: [number, number][]}[];
+  rolls: [number, number][]; ko: number; saved?: number; held?: number; decoy?: boolean; fails?: boolean; kind: string; byHits?: {n: number; p: number; rolls: [number, number][]}[];
 };
 
 /** A calc's rolls, as % of `max`: all of them, and for a move the game rolls the hits of, each count's. */
@@ -609,8 +615,13 @@ function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatc
   let saved = 0;
   let held = 0;
   let decoy = 0;
+  let fails = 0;
   for (const [m, w] of mass) {
     kinds.set(m.kind, (kinds.get(m.kind) ?? 0) + w);
+    if (m.fails) {
+      fails += w;
+      continue;
+    }
     for (const [pct, p] of m.rolls) points.push([pct, p * w]);
     for (const {n, p, rolls} of m.byHits ?? []) {
       const c = counts.get(n) ?? {p: 0, w: 0, points: []};
@@ -624,14 +635,14 @@ function tally(move: string, mass: Map<Calc, number>, total: number): DamageMatc
     held += (m.held ?? 0) * w;
     if (m.decoy) decoy += w;
   }
-  const out = summarize(move, points, ko, total, kinds);
+  const out = summarize(move, points, ko, total, kinds, total - fails);
   const byHits = [...counts].sort((a, b) => a[0] - b[0]).map(([n, c]) => {
     const {lo, hi} = summarize(move, c.points, 0, c.w, new Map());
     return {n, p: c.p / (total || 1), lo, hi};
   });
   return {
     ...out, ...(saved > 0 ? {sashSaves: saved / (total || 1)} : {}), ...(held > 0 ? {sturdySaves: held / (total || 1)} : {}),
-    ...(decoy > 0 ? {disguise: decoy / (total || 1)} : {}),
+    ...(decoy > 0 ? {disguise: decoy / (total || 1)} : {}), ...(fails > 0 ? {noItem: fails / (total || 1)} : {}),
     ...(byHits.length > 1 ? {byHits} : {}),
   };
 }
@@ -723,7 +734,7 @@ export function myMoveInto(
         if (sash) saved += at1;
         if (sturdy) held += at1;
       }
-      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, decoy, kind: kindOf(res, t.mv, d, t.field)};
+      m = {...rollsOf(res, res.maxHP), ko: k, saved, held, decoy, fails: needsItem(t.mv, d) && res.effectiveness > 0, kind: kindOf(res, t.mv, d, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);
@@ -933,7 +944,7 @@ export function oppMoveInto(
         if (roll >= t.cur && sash) sashSaves = true;
         if (roll >= t.cur && sturdy) sturdySaves = true;
       }
-      m = {...rollsOf(res, t.max), ko: k, decoy, kind: kindOf(res, t.mv, t.defender, t.field)};
+      m = {...rollsOf(res, t.max), ko: k, decoy, fails: needsItem(t.mv, t.defender) && res.effectiveness > 0, kind: kindOf(res, t.mv, t.defender, t.field)};
       memo.set(key, m);
     }
     mass.set(m, (mass.get(m) ?? 0) + pool.w[i]);

@@ -12,7 +12,7 @@ import {Sprite, TypeTab, pct} from '../common';
 import {stateCtx} from './actions';
 import type {Candidate} from './bench';
 import {megaLabel, monLabel, oppSpecies, spokenName} from './names';
-import {dmgRange, hitsLine, hitVerdict} from './verdict';
+import {dmgRange, hitsLine, hitVerdict, noItemNote} from './verdict';
 import {DamageBar} from './visuals';
 
 /**
@@ -237,6 +237,9 @@ function sashLine(r: DamageMatchup): string {
     .map(([what, p]) => `${what} ${pct(p as number)}`).join(' · ');
 }
 
+/** Poltergeist into one that may hold nothing, from a twentieth of the time (surely none is the verdict itself): "No item 10%". */
+const noItemLine = (r: DamageMatchup) => ((r.noItem ?? 0) >= 0.05 && r.noItem! < 0.5 ? `No item ${pct(r.noItem!)}` : '');
+
 /**
  * One square: the verdict from the target's HP then (a sure KO, a KO's chance with its bar, or how many such hits it
  * takes) and the damage range over rolls and the sets it may have; how likely a Focus Sash holds where it cuts the KO
@@ -250,11 +253,12 @@ function Cell({r, hp, sel, stale, was, onClick}: {
   const v = hitVerdict(r, hp);
   const chance = v.cls === 'likely' || v.cls === 'maybe';
   const range = r.hi > 0 ? dmgRange(r.lo, r.hi) : '';
-  const sash = sashLine(r);
+  const sash = [sashLine(r), noItemLine(r)].filter(Boolean).join(' · ');
+  const bare = noItemNote(r);
   const before = was ? `. Before the what-if: ${was.text}${was.range ? ` (${was.range})` : ''}` : '';
   return (
     <button className={`cell ${v.cls}${v.weak && !was ? ' weak' : ''}${sel ? ' sel' : ''}${stale ? ' stale' : ''}${was ? ' changed' : ''}`} onClick={onClick}
-      title={`${range ? `${range} of its HP` : 'No effect'}${hp < 100 ? ` (it has ${Math.round(hp)}%)` : ''}: ${v.title ?? v.text}${hitsLine(r) ? `. By hits: ${hitsLine(r)}` : ''}${before}`}>
+      title={`${range ? `${range} of its HP` : 'No effect'}${hp < 100 ? ` (it has ${Math.round(hp)}%)` : ''}: ${v.title ?? v.text}${bare ? `. ${bare}` : ''}${hitsLine(r) ? `. By hits: ${hitsLine(r)}` : ''}${before}`}>
       {chance && r.ko > 0 && <span className="fill" style={{width: `${r.ko * 100}%`}} />}
       <b>{v.text}</b>
       {range && <small>{range}</small>}
@@ -559,7 +563,7 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
         <DamageBar hp={hp / 100} lo={r.lo / 100} hi={r.hi / 100} />
         <div className="small muted">
           {r.hi > 0 ? `${dmgRange(r.lo, r.hi)} of its max HP` : 'No effect'}, from {Math.round(hp)}%{why}.
-          {r.shift ? ` ${shiftNote(gen, r, c.entry?.ability)}` : ''}{r.note ? ` ${r.note}.` : ''}
+          {r.shift ? ` ${shiftNote(gen, r, c.entry?.ability)}` : ''}{r.note ? ` ${r.note}.` : ''}{noItemNote(r) ? ` ${noItemNote(r)}.` : ''}
           {hitsLine(r) ? ` The game rolls how many times it hits, so that's over all of them: ${hitsLine(r)}.` : ''}
           {was ? ` Before the what-if: ${was.text}${was.range ? ` (${was.range})` : ''}.` : ''}
         </div>
@@ -701,7 +705,7 @@ export function Board({gen, fmt, battle, result, switchIns, candidates, layout =
           KO: a sure KO · KO 58%: its chance (the bar) · Sash 72%: how likely a Focus Sash (Sturdy: that ability) leaves it at 1
           HP instead · Disguise: it takes the hit for 1/8 of its HP, and the range is the next one's · 2HKO:
           hits it takes from its HP now (faded: 4 or more) · the range: its damage, % of max HP, over rolls and the sets it may
-          have · blocked: a priority move Psychic Terrain or Armor Tail stops · ×2: that case of the move (Round after its
+          have · blocked: a priority move Psychic Terrain or Armor Tail stops · no item: Poltergeist fails on it · ×2: that case of the move (Round after its
           partner's…) · ↓ ↑: an Intimidate on its way in · after the field: those that may come in · What if: a switch-in or
           Mega of yours that changes the field, counted. Tap a square for its HP bar.
         </div>

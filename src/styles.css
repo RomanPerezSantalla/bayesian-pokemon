@@ -535,6 +535,7 @@ table.t th { color: var(--muted); font-weight: 500; }
 .cell.weak { opacity: .5; }
 .cell.stale { opacity: .6; }
 .cell.none { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--muted); font-weight: 500; }
+.cell.none.fails { color: var(--warn); font-weight: 700; }
 .cell.wait { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); cursor: default; }
 .cell.blank { background: transparent; cursor: default; }
 .cell.sel { box-shadow: 0 0 0 2px var(--accent); }
