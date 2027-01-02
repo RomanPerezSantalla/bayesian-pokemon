@@ -6,7 +6,7 @@ import type {FormatInfo} from '../data/format';
 import {fuse, type Structure} from '../data/fuse';
 import {parseTeam} from '../data/paste';
 import {createBattle} from './battle';
-import {duelAttack, duelWin, koWithin, matchupCell, matrixMemo, selfScale, speedOrder, speedShift, takenShift, type MatrixCell, type Shot, type Target} from './matrix';
+import {duelAttack, duelWin, goingScale, koWithin, matchupCell, matrixMemo, orBetter, powerAlong, selfScale, speedOrder, speedShift, takenShift, type MatrixCell, type Shot, type Target} from './matrix';
 import {computeBeliefs} from './posterior';
 
 const gen = getGen(0);
@@ -54,6 +54,14 @@ describe('hits until a KO', () => {
     expect(koWithin(target(180), hit(0))).toEqual([0, 1, 1, 1]); // it attacked first: 90 + 90
     expect(koWithin(target(180), hit(1))).toEqual([0, 0, 1, 1]);
     expect(koWithin(target(160), hit())).toEqual([0, 0, 0, 1]); // any other: 40 each
+  });
+
+  it("a power by its target's HP left falls as it's hurt", () => {
+    const half = (hp: number, max: number) => hp / max;
+    // 100, then 50, 25, 12 of 200 HP.
+    expect(koWithin(target(200), shot(100, {byHP: half}))).toEqual([0, 0, 0, 0]);
+    expect(koWithin(target(200), shot(150, {byHP: half}))).toEqual([0, 0, 0, 0]);
+    expect(koWithin(target(200), shot(200, {byHP: half}))).toEqual([1, 1, 1, 1]);
   });
 
   it('Disguise takes the first hit for an eighth of its HP, not through Mold Breaker', () => {
@@ -271,6 +279,76 @@ Adamant Nature
     }
     expect([...cells.values()].some(c => c.swing.length > 0)).toBe(true);
   }, 120_000);
+});
+
+describe('powers that go by how the duel has gone', () => {
+  const first = () => 1;
+  const second = () => 0;
+  const near = (got: number[], want: number[]) => want.forEach((w, i) => expect(got[i]).toBeCloseTo(w, 1));
+  const hit = (d: number, more: Partial<Shot> = {}) => ({shot: shot(d, more), on: target(200), strikes: 1});
+
+  it("Eruption falls with its user's HP: by the hits before it, and this turn's where it moves second", () => {
+    const along = powerAlong('eruption', hit(50));
+    near(along, [1, 0.75, 0.5, 0.25]);
+    near(goingScale([1], along, first), [1, 0.75, 0.5, 0.25]);
+    near(goingScale([1], along, second), [0.75, 0.5, 0.25]);
+    // A miss leaves it as it was; one that can't land, always.
+    near(powerAlong('dragonenergy', hit(100, {acc: 0.5})), [1, 0.75]);
+    expect(powerAlong('waterspout', hit(50, {eff: 0}))).toEqual([1, 1, 1, 1, 1]);
+    // Its user's own stat changes as well.
+    near(goingScale([1, 0.5, 0.5, 0.5], along, first), [1, 0.375, 0.25, 0.125]);
+  });
+
+  it('only where its user still stands: one that either KOs it or misses leaves it whole', () => {
+    expect(powerAlong('eruption', hit(200, {acc: 0.7}))).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('Flail rises as its user is hurt, Rage Fist with each hit taken', () => {
+    expect(powerAlong('flail', hit(50))).toEqual([1, 1, 2, 4, 4]); // 20 at 200 and 150 HP, 40 at 100, 80 at 50
+    expect(powerAlong('ragefist', hit(10))).toEqual([1, 2, 3, 4, 5]);
+    expect(powerAlong('ragefist', {...hit(10), strikes: 2})).toEqual([1, 3, 5, 7, 7]);
+    expect(powerAlong('ragefist', hit(10, {eff: 0}))).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('another attack takes over once it has fallen below it, as likely as its user has one', () => {
+    const along = powerAlong('eruption', hit(50));
+    near(goingScale([1], along, first, [{at: [0.6, 0.6, 0.6, 0.6], p: 1}]), [1, 0.75, 0.6, 0.6]);
+    near(goingScale([1], along, first, [{at: [0.6, 0.6, 0.6, 0.6], p: 0.5}]), [1, 0.75, 0.55, 0.425]);
+    // The strongest it has: the second only where it hasn't the first.
+    expect(orBetter(0.2, 1, [{at: [0.8, 0.8], p: 0.5}, {at: [0.4, 0.4], p: 1}])).toBeCloseTo(0.6, 9);
+    expect(orBetter(0.9, 1, [{at: [0.8, 0.8], p: 1}])).toBe(0.9);
+  });
+
+  const duel = (mine: string, foe: string) => {
+    const b = createBattle(fmt, parseTeam(mine), [foe], 'x');
+    return matchupCell(fmt, gen, b, computeBeliefs(fmt, b).mons, 0, 0)!;
+  };
+  const one = (head: string, nature: string, evs: string, ...moves: string[]) => `${head}\nLevel: 50\nEVs: ${evs}\n${nature} Nature\n${moves.map(m => `- ${m}`).join('\n')}`;
+
+  it('theirs: a Torkoal hit hard before it moves does less with Eruption, its range as its KO chances', () => {
+    const at = (move: string) => duel(one('Mudsdale @ Leftovers\nAbility: Stamina', 'Adamant', '32 HP / 32 Atk', move), 'Torkoal');
+    const hard = at('High Horsepower');
+    const soft = at('Body Press');
+    const eruption = (c: MatrixCell) => c.theirMoves.find(m => m.move === 'Eruption')!;
+    expect(eruption(soft).ko[0]).toBeGreaterThan(eruption(hard).ko[0] + 0.2);
+    expect(soft.threat[0]).toBeGreaterThan(hard.threat[0] + 0.2);
+    expect(eruption(soft).hi).toBeGreaterThan(eruption(hard).hi + 20);
+  });
+
+  it('theirs: Rage Fist KOs sooner for each hit taken, not for one that does nothing', () => {
+    const at = (move: string) => duel(one('Mudsdale @ Leftovers\nAbility: Stamina', 'Adamant', '32 HP / 32 Atk', move), 'Annihilape').theirMoves.find(m => m.move === 'Rage Fist')!;
+    const hit = at('Rock Slide');
+    const none = at('Body Slam'); // Normal, on a Ghost
+    expect(hit.ko[2]).toBeGreaterThan(none.ko[2] + 0.3);
+  });
+
+  it('yours: Crush Grip wears off as its target is hurt, and another attack finishes it', () => {
+    const grip = (...moves: string[]) => duel(one('Regigigas @ Leftovers\nAbility: Slow Start', 'Adamant', '32 HP / 32 Atk', ...moves), 'Garchomp').myMoves[0];
+    expect(grip('Crush Grip').ko[3]).toBeLessThan(0.1);
+    expect(grip('Knock Off').ko[1]).toBeLessThan(0.1);
+    expect(grip('Crush Grip', 'Knock Off')).toMatchObject({move: 'Crush Grip'});
+    expect(grip('Crush Grip', 'Knock Off').ko[1]).toBeGreaterThan(0.5);
+  });
 });
 
 describe('Stance Change', () => {

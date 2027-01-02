@@ -38,6 +38,22 @@ export function hitsOn(ev: ActionEvent): number | undefined {
   return ev.hitCount;
 }
 
+/** A power by HP left, as a share of the power at full HP. */
+type PowerByHP = (hp: number, max: number) => number;
+
+const of150: PowerByHP = (hp, max) => Math.max(1, Math.floor((150 * hp) / max)) / 150;
+const flail: PowerByHP = (hp, max) => {
+  const p = Math.floor((48 * hp) / max);
+  return (p <= 1 ? 200 : p <= 4 ? 150 : p <= 9 ? 100 : p <= 16 ? 80 : p <= 32 ? 40 : 20) / 20;
+};
+const upTo = (top: number): PowerByHP => (hp, max) => Math.max(1, Math.floor((top * hp) / max)) / top;
+
+/** Moves whose power goes by their user's HP left: Eruption and the like fall with it, Flail and Reversal rise. */
+export const POWER_BY_OWN_HP: Record<string, PowerByHP> = {eruption: of150, waterspout: of150, dragonenergy: of150, flail, reversal: flail};
+
+/** Moves whose power goes by their target's HP left. */
+export const POWER_BY_TARGET_HP: Record<string, PowerByHP> = {hardpress: upTo(100), crushgrip: upTo(120)};
+
 /** Hurt by it: HP down, fainted, or a hit the HP wasn't read for. */
 const hurt = (h: ActionEvent['hits'][number]) => !h.noEffect && (h.fainted || !!h.unread || h.hpAfter < h.hpBefore);
 

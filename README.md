@@ -156,15 +156,17 @@ one that does worst for you of those it has, each as likely as its sets run it; 
 take the other's HP wins, within four uses (past that a draw, half each). Its sets are taken whole, so a Choice Scarf
 set's Speed goes with its own damage, not a Choice Specs set's. Between hits, as for Trick Room's counter: misses, a
 Focus Sash or Sturdy from full HP, Disguise, berries, Leftovers, Multiscale, Knock Off taking the item, and the
-attacker's own drops and rises (Draco Meteor, Make It Rain); Speed going up or down a stage a use turns the order
-from the second turn (a Scale Shot Garchomp outspeeds a Choice Scarf Regidrago after one; Icy Wind, Electroweb, as
+attacker's own drops and rises (Draco Meteor, Make It Rain); an Aegislash in its Shield forme till it has attacked,
+in its Blade forme after; a power that goes by HP left (Eruption, Dragon Energy, Crush Grip) or by hits taken (Rage
+Fist) as it is by then, another attack used once it has fallen below it; Speed going up or down a stage a use turns
+the order from the second turn (a Scale Shot Garchomp outspeeds a Choice Scarf Regidrago after one; Icy Wind, Electroweb, as
 Clear Body or a Clear Amulet let them). Not counted: Fake Out, Protect, switching, the partners, status moves, Trick
 Room and Tailwind, recoil, Defiant against a drop, Explosion (its user faints). A *!* marks a square lost to a coverage move (a type of none of its own) that
 not every set runs: the one easy to miss at team preview. The last column counts yours ahead of each of theirs (60%
 or more); where none are, the header names it, folded or not. Tap a square for why: the Speeds, your attacks and its
 (how often it runs each, the one that beats yours in red), what holds a hit from full HP (*Its Focus Sash (on 72% of
 its sets) holds against your Heat Wave*) and, where it's yours, your chance should a Fake Out or a hit from its partner
-break it first (a Focus Sash Gengar against a Torkoal in sun: 99%, broken first 2%; on the square's title too where it's
+break it first (a Focus Sash Gengar against a Torkoal in sun: 95%, broken first 9%; on the square's title too where it's
 5 points or more), the race (*Your Kingambit needs five or more to KO it, it
 two hits to KO yours, and it moves first: you win 24%*), and what turns it (*Should it run Low Kick (42% of its sets),
 you win 0%; if not, 42%*). With four of yours chosen, the other two are faded and left out of the counts. It folds to
